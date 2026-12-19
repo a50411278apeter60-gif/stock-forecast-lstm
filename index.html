@@ -718,9 +718,11 @@ async function fetchHistory(symbol, years) {
   return bars;
 }
 
-async function fetchMarketProxy() {
-  // 시장 동조 계산용: S&P500 (없으면 코스피)
-  for (const idx of ["^GSPC", "^KS11"]) {
+async function fetchMarketProxy(symbol) {
+  // 시장 동조 계산용: 국내 종목은 코스피 우선, 그 외는 S&P500
+  const kr = /\.(KS|KQ)$/i.test(String(symbol || ""));
+  const list = kr ? ["^KS11", "^GSPC"] : ["^GSPC", "^KS11"];
+  for (const idx of list) {
     try {
       const bars = await fetchHistory(idx, 2);
       return { symbol: idx, bars };
@@ -1573,7 +1575,7 @@ async function runPrediction() {
     const wantFund = auto || $("fundHint").dataset.auto === "1";
     log("시장 지수 · 재무제표 · 거시/글로벌 데이터 수집…", "mut");
     const [mktRes, fundRes, auxRes] = await Promise.allSettled([
-      S.mktW > 0.01 ? fetchMarketProxy() : Promise.resolve(null),
+      S.mktW > 0.01 ? fetchMarketProxy(symbol) : Promise.resolve(null),
       wantFund ? fetchFundamentalsKeyless(symbol, lastBar.c) : Promise.resolve(null),
       fetchAuxSeries(symbol, CURRENT_SECTOR),
     ]);
