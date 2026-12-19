@@ -1331,7 +1331,8 @@ function autoTuneAll(bars, mktBars) {
   reasons.push(`배치 ${o.batch} · 검증 ${(o.valSplit * 100).toFixed(0)}% · 기간 ${o.years}년`);
 
   // 성향: 자기상관 > 0 → 추세, < 0 → 회귀
-  const trendBias = clamp(0.5 + 1.6 * st.acf1 + 0.35 * Math.tanh(st.trend * 2), 0.1, 0.95);
+  // 하한 0.30: 자기상관이 강한 음(-)이어도 모델 신호 몫을 남겨 예측선이 평평해지지 않게 한다
+  const trendBias = clamp(0.5 + 1.6 * st.acf1 + 0.35 * Math.tanh(st.trend * 2), 0.30, 0.95);
   o.trendW = +trendBias.toFixed(2);
   o.revW = +(1 - trendBias).toFixed(2);
   o.momW = +clamp(0.15 + 0.5 * Math.abs(st.acf1) * 6, 0.1, 0.6).toFixed(2);
@@ -1387,7 +1388,8 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
 
 /* ---------------- 모델 구조 (여러 구조를 결합해 성능 비교 후 기본값 결정) ---------------- */
 const ARCH_LIST = [
-  ["hybrid", "LSTM + Dense 결합 (권장)"],
+  ["ensemble3", "3종 앙상블 (LSTM+Dense · LSTM+GRU · CNN+LSTM) ★권장"],
+  ["hybrid", "LSTM + Dense 결합"],
   ["deep", "LSTM×2 + Dense×2 (깊게)"],
   ["cnn-lstm", "CNN + LSTM"],
   ["gru-lstm", "LSTM + GRU"],
@@ -1395,8 +1397,8 @@ const ARCH_LIST = [
   ["lstm", "LSTM 기본"],
 ];
 function archOf() {
-  const v = localStorage.getItem("sf_arch") || "hybrid";
-  return ARCH_LIST.some(([k]) => k === v) ? v : "hybrid";
+  const v = localStorage.getItem("sf_arch") || "ensemble3";
+  return ARCH_LIST.some(([k]) => k === v) ? v : "ensemble3";
 }
 function buildModel(arch, cfg, seqLen, nf) {
   const units = Math.max(8, Math.round(cfg.units));
@@ -1678,7 +1680,9 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   let price = lastReal;
   const sigma = Math.max(1e-4, retStd);
   const newsW = nz(cfg.newsW, 0.2);
-  const calK = (cfg.calK == null ? 1 : cfg.calK);            // 검증으로 적합한 신호 축소 계수
+  // 1일 검증용 축소계수(calK)는 그대로 쓰면 다단계에서 추세가 죽어 선이 평평해진다.
+  // 1일 잡음은 줄이되 경로의 체계적 성분은 남기도록 완만하게 되돌린다.
+  const calK = (cfg.calK == null ? 1 : Math.min(1, 0.4 + 0.6 * cfg.calK));
   const wsum = Math.max(1e-6, cfg.trendW + cfg.revW + cfg.momW + cfg.volW + cfg.fundW + cfg.mktW + newsW);
 
   // 장기 예측: 모델 순환은 앞 hModel 스텝까지만(속도·오차 관리), 이후는 통계 경로로 연장
@@ -1728,14 +1732,19 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     const newsSig = 0.0010 * nz(newsScore, 0);                // 뉴스·공시 감성(수동)
 
     let r;
+    // 장기 드리프트: 과거 중위 일수익률(추세)을 모든 구간에 반영한다.
+    //  이게 없으면 감쇠(0.95^s) 때문에 60일쯤부터 신호가 0에 수렴해 예측선이 완전히 평평해진다.
+    const driftSig = longDrift * 0.9;
     if (s <= hModel) {
       r = (cfg.trendW * rModel + cfg.revW * revSig + cfg.momW * momSig +
            cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig + newsW * newsSig) / wsum;
-      r *= Math.pow(cfg.damping, s);
+      // 감쇠를 완만하게(하한 45%): 먼 날에도 추세 신호가 남아 곡선이 유지된다
+      r *= (0.45 + 0.55 * Math.pow(cfg.damping, s / 2));
+      r += driftSig * Math.exp(-s / 420);
     } else {
       // 장기 구간: 모델 신호가 의미를 잃으므로 학습 구간 평균 성장(완만히 감쇠) + 재무·시장 신호만 사용
       const k = s - hModel;
-      r = longDrift * Math.exp(-k / 300) * 0.8 + 0.30 * fundSig + 0.20 * mktSig;
+      r = longDrift * Math.exp(-k / 300) * 0.9 + 0.30 * fundSig + 0.20 * mktSig;
       r *= Math.pow(0.9995, k);
     }
     r = clamp(r, -cfg.capSigma * sigma, cfg.capSigma * sigma);
@@ -1823,8 +1832,8 @@ function drawChart() {
     g.beginPath();
     const startX = x(nH - 1), startY = y(hist.closes[nH - 1]);
     g.moveTo(startX, startY);
-    for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), y(fc.hi[i]));
-    for (let i = nF - 1; i >= 0; i--) g.lineTo(x(nH + i), y(fc.lo[i]));
+    for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), yClip(fc.hi[i]));
+    for (let i = nF - 1; i >= 0; i--) g.lineTo(x(nH + i), yClip(fc.lo[i]));
     g.closePath();
     const bg = g.createLinearGradient(0, padT, 0, padT + plotH);
     bg.addColorStop(0, "rgba(245,181,68,.26)");
@@ -2251,27 +2260,41 @@ async function runPrediction() {
     seedRun(JSON.stringify([symbol, baseDateStr, targetStr, cfg]));
     log(`재현 모드: 시드 고정 (${symbol} · ${baseDateStr} · ${targetStr}) — 같은 조건이면 같은 결과`, "mut");
     const ensOn = localStorage.getItem("sf_ensemble") === "1";
-    const nModels = ensOn ? 2 : 1;
+    // 3종 결합 앙상블: 서로 다른 구조를 각각 학습해 평균 → 구조별 편향이 상쇄된다
+    const archs = cfg.arch === "ensemble3" ? ["hybrid", "gru-lstm", "cnn-lstm"]
+      : ensOn ? [cfg.arch, cfg.arch] : [cfg.arch];
+    const nModels = archs.length;
+    if (nModels > 1) log(`모델 ${nModels}종 결합: ${archs.map((a) => (ARCH_LIST.find(([k]) => k === a) || ["", a])[1]).join(" + ")}`, "mut");
     let metrics = null;
     const paths = [];
+    const modelStats = [];
     for (let mi = 0; mi < nModels; mi++) {
-      const { model, metrics: mm } = await trainModel(Ms, ret, cfg.seqLen, tFrom, tTo, cfg, (ep, tot, loss, vloss) => {
-        const base = mi * 50;
-        const p = 8 + (base + (ep / tot) * 44) / nModels * 2;
+      const cfgM = { ...cfg, arch: archs[mi] };
+      const { model, metrics: mm } = await trainModel(Ms, ret, cfg.seqLen, tFrom, tTo, cfgM, (ep, tot, loss, vloss) => {
+        const p = 8 + ((mi + ep / tot) / nModels) * 84;
         $("progBar").style.width = clamp(p, 8, 92).toFixed(1) + "%";
         if (ep % Math.max(1, Math.round(tot / 8)) === 0 || ep === tot)
-          $("runHint").textContent = `${nModels > 1 ? "모델 " + (mi + 1) + "/2 · " : ""}에폭 ${ep}/${tot} · loss ${loss.toFixed(5)} · val ${vloss.toFixed(5)}`;
+          $("runHint").textContent = `${nModels > 1 ? "모델 " + (mi + 1) + "/" + nModels + " · " : ""}에폭 ${ep}/${tot} · loss ${loss.toFixed(5)} · val ${vloss.toFixed(5)}`;
       });
+      modelStats.push({ arch: archs[mi], mape: mm.mape, dir: mm.dirAcc, secs: mm.secs, nParams: mm.nParams });
+      cfgM.calK = mm.calK;
       if (!metrics) metrics = mm;
       const mktDaily = mkt && mkt.bars.length > 21
         ? Math.log(mkt.bars[mkt.bars.length - 1].c / mkt.bars[mkt.bars.length - 21].c) / 20 : 0;
       const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
-      paths.push(forecastPath(model, bars, sc, cfg, h, mm.retStd, {
+      paths.push(forecastPath(model, bars, sc, cfgM, h, mm.retStd, {
         fundScore: fundScoreFromWeights(), mktDaily, avgVol,
         auxCols, newsScore: S.newsSent,
       }));
       model.dispose();
-      if (nModels > 1) log(`모델 ${mi + 1}/2 학습 완료 · ${mm.secs.toFixed(1)}초`, "mut");
+      if (nModels > 1) log(`모델 ${mi + 1}/${nModels} (${(ARCH_LIST.find(([k]) => k === archs[mi]) || ["", archs[mi]])[1]}) · 검증 MAPE ${(mm.mape * 100).toFixed(2)}% · ${mm.secs.toFixed(1)}초`, "mut");
+    }
+    if (modelStats.length > 1) {
+      const avgMape = modelStats.reduce((a, b) => a + b.mape, 0) / modelStats.length;
+      const avgDir = modelStats.reduce((a, b) => a + b.dir, 0) / modelStats.length;
+      const best = modelStats.reduce((a, b) => (b.mape < a.mape ? b : a), modelStats[0]);
+      log(`구조별 검증 MAPE 평균 ${(avgMape * 100).toFixed(2)}% · 최고 ${(best.mape * 100).toFixed(2)}% (${(ARCH_LIST.find(([k]) => k === best.arch) || ["", best.arch])[1]}) → 3종 평균 경로 사용`, "ok");
+      metrics.mape = avgMape; metrics.dirAcc = avgDir;
     }
     cfg.calK = metrics.calK;
     log(`신호 보정 ×${metrics.calK.toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${(metrics.mapeRaw * 100).toFixed(2)}% → ${(metrics.mape * 100).toFixed(2)}%)`, "mut");
