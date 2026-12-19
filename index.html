@@ -596,8 +596,23 @@ const KR_MAP = (() => {
 /* 시가총액 상위 종목 — 동명 접두어 검색 시 우선 노출 */
 const KR_POPULAR = new Map(("삼성전자,SK하이닉스,LG에너지솔루션,삼성바이오로직스,현대자동차,기아,셀트리온,POSCO홀딩스,NAVER,카카오,삼성물산,KB금융,신한지주,하나금융지주,삼성SDI,LG화학,현대모비스,삼성전기,삼성생명,크래프톤,두산에너빌리티,HD현대중공업,한화에어로스페이스,알테오젠,에코프로비엠,에코프로,리노공업,HLB,엔씨소프트,삼성증권,메리츠금융지주,우리금융지주,카카오뱅크,SK이노베이션,SK텔레콤,KT,LG전자,LG,LG유플러스,한국전력,한화오션,삼성중공업,현대건설,대한항공,아모레퍼시픽,하이브,코스맥스,휠라홀딩스,이마트,롯데케미칼").split(",").map((n, i) => [n, i]));
 
+/* "하나 마이크론(067310)", "삼성전자 - 005930" 처럼 붙여 넣어도 인식 */
+function cleanQuery(q) {
+  return String(q || "")
+    .replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, " ")
+    .replace(/(?:^|\s)\d{6}(?=\s|$)/g, " ")
+    .replace(/[:：·|/,;]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[-–—\s]+|[-–—\s]+$/g, "")
+    .trim();
+}
+function codeFromQuery(q) {
+  const m = String(q || "").match(/(?:^|[^\d])(\d{6})(?![\d])/);
+  return m ? m[1] : "";
+}
+
 function searchKoreanTicker(query) {
-  let key = String(query || "").replace(/\s+/g, "").toLowerCase();
+  let key = cleanQuery(query).replace(/\s+/g, "").toLowerCase();
   if (KR_ALIAS[key]) key = KR_ALIAS[key].replace(/\s+/g, "").toLowerCase();
   if (!key) return [];
   const exact = [], pre = [], sub = [];
@@ -1724,13 +1739,20 @@ function pickBestMatch(list, query) {
 }
 
 async function resolveAndLoad(q) {
-  const up = String(q || "").trim();
+  const upRaw = String(q || "").trim();
+  const up = cleanQuery(upRaw) || upRaw;
+  const codeIn = codeFromQuery(upRaw);
   CURRENT_NAME = "";
   CURRENT_SECTOR = "";
   const candidates = [];
   let label = "";
 
-  if (looksKoreanCode(up)) {
+  if (codeIn) {
+    // "하나마이크론(067310)" / "005930 삼성전자" → 코드를 우선 사용
+    label = koreanNameOfCode(codeIn);
+    candidates.push(codeIn + ".KS", codeIn + ".KQ");
+    log(`입력에서 종목코드 ${codeIn} 인식${label ? " · " + label : ""}`, "mut");
+  } else if (looksKoreanCode(up)) {
     // 6자리 코드 → 국내 사전에서 이름 확보 후 Yahoo 심볼 시도
     label = koreanNameOfCode(up);
     candidates.push(up + ".KS", up + ".KQ");
@@ -2018,10 +2040,16 @@ async function runPrediction() {
    ===================================================================== */
 let WARM_KEY = "", WARM_TIMER = null;
 function canWarm(q) {
-  const v = String(q || "").trim();
-  if (!v) return false;
+  const raw = String(q || "").trim();
+  if (!raw) return false;
+  if (codeFromQuery(raw)) return true;
+  const v = cleanQuery(raw) || raw;
   if (/^\d{6}$/.test(v)) return true;
-  if (/[\uAC00-\uD7A3]/.test(v)) { const h = searchKoreanTicker(v); return !!(h[0] && h[0].name === v); }
+  if (/[\uAC00-\uD7A3]/.test(v)) {
+    const h = searchKoreanTicker(v);
+    const norm = (x) => String(x || "").replace(/\s+/g, "");
+    return !!(h[0] && norm(h[0].name) === norm(v));
+  }
   return /^[A-Za-z][A-Za-z.\-]{0,11}$/.test(v);
 }
 async function warmSymbol(q) {
@@ -2088,10 +2116,17 @@ function applyAutoUI() {
 }
 
 async function doSearch() {
-  const q = $("q").value.trim();
-  if (!q) return;
+  const qRaw = $("q").value.trim();
+  const q = cleanQuery(qRaw) || qRaw;
+  if (!qRaw) return;
   $("chips").innerHTML = "";
   try {
+    const codeIn = codeFromQuery(qRaw);
+    if (codeIn) {
+      const nm = koreanNameOfCode(codeIn);
+      $("symHint").textContent = nm ? `${codeIn} = ${nm} · ${codeIn}.KS / ${codeIn}.KQ 시도` : `한국 코드 ${codeIn} → ${codeIn}.KS / ${codeIn}.KQ 시도`;
+      return;
+    }
     if (looksKoreanCode(q)) {
       const nm = koreanNameOfCode(q);
       $("symHint").textContent = nm ? `${q} = ${nm} · ${q}.KS / ${q}.KQ 시도` : `한국 코드 ${q} → ${q}.KS / ${q}.KQ 시도`;
