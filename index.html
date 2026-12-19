@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-19.24";
+const BUILD = "2026-12-19.25";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1410,12 +1410,13 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
 
 /* ---------------- 모델 구조 (여러 구조를 결합해 성능 비교 후 기본값 결정) ---------------- */
 const ARCH_LIST = [
-  ["ensemble3", "3종 앙상블 (LSTM+Dense · LSTM+GRU · CNN+LSTM) ★권장"],
+  ["ensemble3", "3종 앙상블 (LSTM+Dense · CNN+LSTM · SimpleRNN) ★권장"],
   ["hybrid", "LSTM + Dense 결합"],
   ["deep", "LSTM×2 + Dense×2 (깊게)"],
   ["cnn-lstm", "CNN + LSTM"],
   ["gru-lstm", "LSTM + GRU"],
   ["bi-lstm", "양방향 LSTM"],
+  ["rnn", "SimpleRNN (가장 빠름)"],
   ["lstm", "LSTM 기본"],
 ];
 function archOf() {
@@ -1425,6 +1426,7 @@ function archOf() {
 function buildModel(arch, cfg, seqLen, nf) {
   const units = Math.max(8, Math.round(cfg.units));
   const drop = cfg.dropout;
+  const lean = !!cfg.lean;                       // 앙상블 구성원은 조금 가볍게 (속도)
   const head = (m) => {
     m.add(tf.layers.dense({ units: 16, activation: "relu" }));
     m.add(tf.layers.dropout({ rate: drop }));
@@ -1446,9 +1448,15 @@ function buildModel(arch, cfg, seqLen, nf) {
   }
 
   const model = tf.sequential();
+  if (a === "rnn") {
+    // SimpleRNN: 게이트가 없어 LSTM보다 4~5배 빠르다. 앙상블에 다른 셀 종류를 섞는 역할.
+    model.add(tf.layers.simpleRNN({ units, inputShape: [seqLen, nf], dropout: drop }));
+    head(model);
+    return model;
+  }
   if (a === "cnn-lstm") {
     model.add(tf.layers.conv1d({
-      filters: Math.max(8, Math.round(units * 0.8)), kernelSize: 3, padding: "same",
+      filters: Math.max(8, Math.round(units * (lean ? 0.5 : 0.8))), kernelSize: 3, padding: "same",
       activation: "relu", inputShape: [seqLen, nf],
     }));
     model.add(tf.layers.maxPooling1d({ poolSize: 2, strides: 2 }));
@@ -1494,7 +1502,9 @@ function buildModel(arch, cfg, seqLen, nf) {
   return model;
 }
 
-async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
+/* 학습 데이터는 한 번만 만든다. 앙상블은 모델 수만큼 같은 텐서를 재사용하므로
+   시퀀스 생성·텐서 변환 비용이 1회로 줄고, 메모리도 모델 수만큼 늘지 않는다. */
+function prepareTrain(Ms, rets, seqLen, tFrom, tTo, cfg) {
   const retStd = (() => {
     let s = 0, c = 0;
     for (let t = tFrom; t <= tTo; t++) { s += rets[t + 1] ** 2; c++; }
@@ -1506,26 +1516,38 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
   const valCount = Math.max(8, Math.round(seq.count * cfg.valSplit));
   const trainCount = seq.count - valCount;
   if (trainCount < 30) throw new Error("학습 샘플 부족 (" + trainCount + "개) — 기간을 늘리세요");
-
   const nf = seq.nf;
   const slice = (arr, from, len) => arr.subarray(from, from + len);
-  const xs = tf.tensor3d(slice(seq.X, 0, trainCount * seqLen * nf), [trainCount, seqLen, nf]);
-  const ys = tf.tensor2d(slice(seq.Y, 0, trainCount), [trainCount, 1]);
-  const xv = tf.tensor3d(slice(seq.X, trainCount * seqLen * nf, valCount * seqLen * nf), [valCount, seqLen, nf]);
-  const yv = tf.tensor2d(slice(seq.Y, trainCount, valCount), [valCount, 1]);
+  const prep = {
+    retStd, stride, trainCount, valCount, nf, idx: seq.idx,
+    xs: tf.tensor3d(slice(seq.X, 0, trainCount * seqLen * nf), [trainCount, seqLen, nf]),
+    ys: tf.tensor2d(slice(seq.Y, 0, trainCount), [trainCount, 1]),
+    xv: tf.tensor3d(slice(seq.X, trainCount * seqLen * nf, valCount * seqLen * nf), [valCount, seqLen, nf]),
+    yv: tf.tensor2d(slice(seq.Y, trainCount, valCount), [valCount, 1]),
+  };
+  seq.X = null; seq.Y = null;                               // 원본 버퍼는 바로 해제 (램 절약)
+  return prep;
+}
+function disposePrep(prep) {
+  if (!prep) return;
+  try { prep.xs.dispose(); prep.ys.dispose(); prep.xv.dispose(); prep.yv.dispose(); } catch (e) {}
+}
+
+async function trainModel(prep, rets, seqLen, cfg, onEpoch) {
+  const { xs, ys, xv, yv, retStd, trainCount, valCount, nf, idx: seqIdx, stride } = prep;
+  const seq = { idx: seqIdx };
 
   const arch = cfg.arch || archOf();
   const model = buildModel(arch, cfg, seqLen, nf);
   model.compile({
     optimizer: tf.train.adam(Math.pow(10, cfg.lrExp)),
-    loss: cfg.lossFn || "meanSquaredError",
-    metrics: ["mae"],
+    loss: cfg.lossFn || "meanSquaredError",   // mae 메트릭은 빼서 스텝당 계산을 줄인다
   });
 
   const nParams = model.countParams();
   const t0 = performance.now();
   let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
-  const patience = Math.max(6, Math.round(cfg.epochs * 0.2));
+  const patience = Math.max(4, Math.round(cfg.epochs * 0.15));
   const hist = await model.fit(xs, ys, {
     epochs: cfg.epochs, batchSize: cfg.batch, shuffle: true,
     validationData: [xv, yv], verbose: 0,
@@ -1594,7 +1616,6 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
     trainCount, valCount, nParams, secs, retStd, stride,
     epochsRun: hist.history.loss.length,
   };
-  xs.dispose(); ys.dispose(); xv.dispose(); yv.dispose();
   return { model, metrics };
 }
 
@@ -2284,17 +2305,24 @@ async function runPrediction() {
     seedRun(JSON.stringify([symbol, baseDateStr, targetStr, cfg]));
     log(`재현 모드: 시드 고정 (${symbol} · ${baseDateStr} · ${targetStr}) — 같은 조건이면 같은 결과`, "mut");
     const ensOn = localStorage.getItem("sf_ensemble") === "1";
-    // 3종 결합 앙상블: 서로 다른 구조를 각각 학습해 평균 → 구조별 편향이 상쇄된다
-    const archs = cfg.arch === "ensemble3" ? ["hybrid", "gru-lstm", "cnn-lstm"]
+    // 3종 결합 앙상블: 서로 다른 구조를 각각 학습해 평균 → 구조별 편향이 상쇄된다.
+    //  속도를 위해 LSTM+Dense · CNN+LSTM · SimpleRNN(가장 빠른 셀) 조합을 쓴다.
+    const ensParam = (new URLSearchParams(location.search).get("ens") || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const archs = ensParam.length > 1 ? ensParam
+      : cfg.arch === "ensemble3" ? ["hybrid", "cnn-lstm", "rnn"]
       : ensOn ? [cfg.arch, cfg.arch] : [cfg.arch];
     const nModels = archs.length;
     if (nModels > 1) log(`모델 ${nModels}종 결합: ${archs.map((a) => (ARCH_LIST.find(([k]) => k === a) || ["", a])[1]).join(" + ")}`, "mut");
     let metrics = null;
     const paths = [];
     const modelStats = [];
+    // 학습 데이터는 한 번만 생성해 모든 구성원이 공유한다 (앙상블 3종 → 준비 비용 1회)
+    const prep = prepareTrain(Ms, ret, cfg.seqLen, tFrom, tTo, cfg);
+    log(`학습 표본 ${prep.trainCount} · 검증 ${prep.valCount} · 데이터 준비 완료 (구성원 공유)`, "mut");
     for (let mi = 0; mi < nModels; mi++) {
-      const cfgM = { ...cfg, arch: archs[mi] };
-      const { model, metrics: mm } = await trainModel(Ms, ret, cfg.seqLen, tFrom, tTo, cfgM, (ep, tot, loss, vloss) => {
+      const cfgM = { ...cfg, arch: archs[mi], lean: nModels > 1 };
+      if (nModels > 1) cfgM.units = Math.max(10, Math.round(cfg.units * 0.85));
+      const { model, metrics: mm } = await trainModel(prep, ret, cfg.seqLen, cfgM, (ep, tot, loss, vloss) => {
         const p = 8 + ((mi + ep / tot) / nModels) * 84;
         $("progBar").style.width = clamp(p, 8, 92).toFixed(1) + "%";
         if (ep % Math.max(1, Math.round(tot / 8)) === 0 || ep === tot)
@@ -2313,6 +2341,7 @@ async function runPrediction() {
       model.dispose();
       if (nModels > 1) log(`모델 ${mi + 1}/${nModels} (${(ARCH_LIST.find(([k]) => k === archs[mi]) || ["", archs[mi]])[1]}) · 검증 MAPE ${(mm.mape * 100).toFixed(2)}% · ${mm.secs.toFixed(1)}초`, "mut");
     }
+    disposePrep(prep);
     if (modelStats.length > 1) {
       const avgMape = modelStats.reduce((a, b) => a + b.mape, 0) / modelStats.length;
       const avgDir = modelStats.reduce((a, b) => a + b.dir, 0) / modelStats.length;
