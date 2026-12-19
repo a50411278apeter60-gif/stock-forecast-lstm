@@ -717,6 +717,9 @@ function applyPriceRatios(values, raw, lastClose) {
   if (r.sh && lastClose && r.ni) v.fPer = clamp((r.sh * lastClose) / r.ni, 1, 200);
   if (r.sh && lastClose && r.eq) v.fPbr = clamp((r.sh * lastClose) / r.eq, 0.1, 30);
   if (r.sh && lastClose && r.div) v.fDiv = clamp((Math.abs(r.div) / (r.sh * lastClose)) * 100, 0, 20);
+  if (r.eps > 0 && lastClose) v.fPer = clamp(lastClose / r.eps, 1, 200);
+  if (r.bps > 0 && lastClose) v.fPbr = clamp(lastClose / r.bps, 0.1, 30);
+  if (r.dps > 0 && lastClose) v.fDiv = clamp((r.dps / lastClose) * 100, 0, 20);
   return v;
 }
 
@@ -738,14 +741,8 @@ function readPersistedFundamentals(symbol) {
   } catch (e) { return null; }
 }
 
-async function fetchFundamentalsKeyless(symbol, lastClose) {
-  const ckey = "sf_fund_v1_" + symbol;
-  const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
-  if (hit && hit.values) {
-    const v = applyPriceRatios(hit.values, hit.raw, lastClose);
-    return { values: v, via: (hit.via || "") + "·캐시", asOf: hit.asOf, count: Object.keys(v).length };
-  }
-
+/* ===== 재무제표 소스 1: Yahoo Finance (키 불필요) ===== */
+async function fetchFundamentalsYahoo(symbol, lastClose) {
   const p2 = Math.floor(Date.now() / 1000), p1 = p2 - 7 * 365 * 86400;
   const mk = (host, types) => `${host}/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}` +
     `?symbol=${encodeURIComponent(symbol)}&type=${types}&period1=${p1}&period2=${p2}`;
@@ -754,35 +751,161 @@ async function fetchFundamentalsKeyless(symbol, lastClose) {
     mk("https://query2.finance.yahoo.com", FUND_TYPES_FULL),
     mk("https://query1.finance.yahoo.com", FUND_TYPES_MIN),
   ];
-  const attempt = (async () => {
-    let lastErr = null;
-    for (let round = 0; round < targets.length; round++) {
-      if (round) await new Promise((r) => setTimeout(r, 500));
-      try {
-        const { json, via } = await fetchJSONviaProxy(targets[round]);
-        const parsed = parseFundamentals(json, lastClose);
-        if (!parsed.count) throw new Error("항목 없음");
-        const pack = { values: parsed.values, raw: parsed.raw, via, asOf: parsed.asOf, count: parsed.count };
-        cacheSet(ckey, pack);
-        persistFundamentals(symbol, pack);
-        return pack;
-      } catch (e) { lastErr = e; }
+  let lastErr = null;
+  for (let i = 0; i < targets.length; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 400));
+    try {
+      const { json, via } = await fetchJSONviaProxy(targets[i]);
+      const parsed = parseFundamentals(json, lastClose);
+      if (!parsed.count) throw new Error("항목 없음");
+      return { ...parsed, via: "야후·" + via };
+    } catch (e) { lastErr = e; }
+  }
+  throw new Error(lastErr && lastErr.message ? lastErr.message : "야후 수집 실패");
+}
+
+/* ===== 재무제표 소스 2: 네이버 금융 (키 불필요, 국내·해외 모두) ===== */
+const NAVER_KR_API = "https://m.stock.naver.com/api/stock/";
+const NAVER_US_API = "https://api.stock.naver.com/stock/";
+
+function naverTargets(symbol, exchange) {
+  const kr = /^(\d{6})\.(KS|KQ)$/.exec(symbol);
+  if (kr) return [NAVER_KR_API + kr[1] + "/finance/annual"];
+  const base = symbol.replace(/\..*$/, "").toUpperCase();
+  const ex = String(exchange || "").toUpperCase();
+  const suf = /NASDAQ|NMS|NAS/.test(ex) ? "O" : /NYSE|NYQ|NYS/.test(ex) ? "N" : "";
+  const out = [];
+  if (suf) out.push(NAVER_US_API + base + "." + suf + "/finance/annual");
+  if (suf !== "O") out.push(NAVER_US_API + base + ".O/finance/annual");
+  if (suf !== "N") out.push(NAVER_US_API + base + ".N/finance/annual");
+  return out;
+}
+
+function naverCellNum(cell) {
+  if (!cell) return null;
+  const s = String(cell.value != null ? cell.value : cell).replace(/[,\s]/g, "");
+  if (!s || s === "-" || s === "N/A") return null;
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseNaverFinance(json, lastClose) {
+  const fi = (json && json.financeInfo) || json || {};   // 국내 응답은 financeInfo 안에 들어 있음
+  const rows = fi.rowList || [];
+  const titles = fi.trTitleList || [];
+  if (!rows.length || !titles.length) throw new Error("네이버 항목 없음");
+  const cols = titles.filter((t) => t.isConsensus !== "Y").map((t) => t.key).sort();
+  if (!cols.length) throw new Error("네이버 확정 실적 없음");
+
+  const pick = (title) => {
+    const row = rows.find((r) => r.title === title);
+    if (!row || !row.columns) return null;
+    const ser = cols.map((k) => ({ k, v: naverCellNum(row.columns[k]) })).filter((x) => x.v !== null);
+    return ser.length ? ser : null;
+  };
+  const latest = (ser) => (ser && ser.length ? ser[ser.length - 1] : null);
+  const growth = (ser) => {
+    if (!ser || ser.length < 2) return null;
+    const a = ser[ser.length - 1].v, b = ser[ser.length - 2].v;
+    if (!(a > 0) || !(b > 0)) return null;
+    return clamp((a / b - 1) * 100, -95, 300);
+  };
+
+  const rev = pick("매출액"), opm = pick("영업이익률"), ebit = pick("EBIT"), ni = pick("당기순이익");
+  const roe = pick("ROE"), debt = pick("부채비율"), eps = pick("EPS"), bps = pick("BPS");
+  const per = pick("PER"), pbr = pick("PBR"), dps = pick("주당배당금"), dy = pick("배당수익률");
+
+  const out = {};
+  const rg = growth(rev); if (rg !== null) out.fRevG = +rg.toFixed(2);
+  const eg = growth(eps); if (eg !== null) out.fEpsG = +eg.toFixed(2);
+  const m = latest(opm);
+  if (m) out.fOpm = clamp(m.v, -50, 90);
+  else { const a = latest(ebit), b = latest(rev); if (a && b && b.v) out.fOpm = clamp((a.v / b.v) * 100, -50, 90); }
+  const d = latest(debt); if (d) out.fDebt = clamp(d.v, 0, 1000);
+  const r2 = latest(roe); if (r2) out.fRoe = clamp(r2.v, -100, 200);
+  const dyV = latest(dy); if (dyV) out.fDiv = clamp(dyV.v, 0, 20);
+
+  const epsV = latest(eps), bpsV = latest(bps), dpsV = latest(dps);
+  const raw = { eps: epsV ? epsV.v : null, bps: bpsV ? bpsV.v : null, dps: dpsV ? dpsV.v : null };
+  if (epsV && epsV.v > 0 && lastClose) out.fPer = clamp(lastClose / epsV.v, 1, 200);
+  else { const pv = latest(per); if (pv && pv.v > 0) out.fPer = clamp(pv.v, 1, 200); }
+  if (bpsV && bpsV.v > 0 && lastClose) out.fPbr = clamp(lastClose / bpsV.v, 0.1, 30);
+  else { const pv = latest(pbr); if (pv && pv.v > 0) out.fPbr = clamp(pv.v, 0.1, 30); }
+  if (!out.fDiv && dpsV && dpsV.v > 0 && lastClose) out.fDiv = clamp((dpsV.v / lastClose) * 100, 0, 20);
+
+  Object.keys(out).forEach((k) => { if (!Number.isFinite(out[k])) delete out[k]; });
+  const lastKey = cols[cols.length - 1];
+  const asOf = /^\d{6}$/.test(lastKey)
+    ? `${lastKey.slice(0, 4)}-${lastKey.slice(4, 6)}-31`
+    : String(lastKey).replace(/\./g, "-");
+  return { values: out, raw, asOf, count: Object.keys(out).length };
+}
+
+async function fetchFundamentalsNaver(symbol, lastClose, exchange) {
+  let lastErr = null;
+  for (const url of naverTargets(symbol, exchange)) {
+    try {
+      const { json, via } = await fetchJSONviaProxy(url);
+      const parsed = parseNaverFinance(json, lastClose);
+      if (!parsed.count) throw new Error("항목 없음");
+      return { ...parsed, via: "네이버·" + via };
+    } catch (e) { lastErr = e; }
+  }
+  throw new Error(lastErr && lastErr.message ? lastErr.message : "네이버 수집 실패");
+}
+
+/* ===== 두 소스를 병렬로 받아 빈 항목만 서로 채움 ===== */
+function mergeFundamentals(list, primaryFirst, lastClose) {
+  const values = {};
+  let raw = null, asOf = null, via = [];
+  const ordered = primaryFirst.concat(list.map((_, i) => i).filter((i) => primaryFirst.indexOf(i) < 0));
+  for (const i of ordered) {
+    const r = list[i];
+    if (!r || !r.count) continue;
+    via.push(r.via);
+    if (!raw) { raw = r.raw; asOf = r.asOf; }
+    for (const k of Object.keys(r.values)) {
+      if (values[k] === undefined && Number.isFinite(r.values[k])) values[k] = r.values[k];
     }
-    throw new Error(lastErr && lastErr.message ? lastErr.message : "재무제표 수집 실패");
+  }
+  if (!Object.keys(values).length) return null;
+  return { values: applyPriceRatios(values, raw, lastClose), raw, asOf, count: Object.keys(values).length, via: via.join(" + ") };
+}
+
+async function fetchFundamentalsKeyless(symbol, lastClose, exchange) {
+  const ckey = "sf_fund_v1_" + symbol;
+  const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
+  if (hit && hit.values) {
+    const v = applyPriceRatios(hit.values, hit.raw, lastClose);
+    return { values: v, via: (hit.via || "") + "·캐시", asOf: hit.asOf, count: Object.keys(v).length };
+  }
+
+  const isKr = /^\d{6}\.(KS|KQ)$/.test(symbol);
+  const multi = (async () => {
+    const settled = await Promise.allSettled([
+      fetchFundamentalsNaver(symbol, lastClose, exchange),
+      fetchFundamentalsYahoo(symbol, lastClose),
+    ]);
+    const ok = settled.map((r) => (r.status === "fulfilled" ? r.value : null));
+    const merged = mergeFundamentals(ok, isKr ? [0, 1] : [1, 0], lastClose);
+    if (!merged || !merged.count) {
+      const why = settled.filter((r) => r.status === "rejected").map((r) => r.reason && r.reason.message).filter(Boolean);
+      throw new Error(why.length ? why.join(" / ") : "재무제표 항목 없음");
+    }
+    const pack = { values: merged.values, raw: merged.raw, via: merged.via, asOf: merged.asOf, count: merged.count };
+    cacheSet(ckey, pack);
+    persistFundamentals(symbol, pack);
+    return pack;
   })();
 
   const saved = readPersistedFundamentals(symbol);
-  if (!saved) return attempt;   // 저장값이 없으면 끝까지 시도
+  if (!saved) return multi;
 
-  // 저장값이 있으면 4.5초만 기다리고 바로 보여준 뒤, 최신값은 백그라운드에서 갱신
-  const attemptSafe = attempt.catch(() => null);
-  const fresh = await Promise.race([attemptSafe, new Promise((r) => setTimeout(() => r(null), 4500))]);
+  // 저장값이 있으면 5초만 기다리고 바로 보여준 뒤, 최신값은 백그라운드에서 갱신
+  const fresh = await Promise.race([multi.catch(() => null), new Promise((r) => setTimeout(() => r(null), 5000))]);
   if (fresh) return fresh;
   const v = applyPriceRatios(saved.values, saved.raw, lastClose);
-  return {
-    values: v, via: "저장값", asOf: saved.asOf, count: Object.keys(v).length,
-    stale: true, savedAt: saved.ts,
-  };
+  return { values: v, via: "저장값", asOf: saved.asOf, count: Object.keys(v).length, stale: true, savedAt: saved.ts };
 }
 
 /* 시장 대비 베타 (가격 데이터에서 계산, 키 불필요) */
@@ -1703,7 +1826,7 @@ async function runPrediction() {
     const tData = Date.now();
     const [mktRes, fundRes, auxRes] = await Promise.allSettled([
       S.mktW > 0.01 ? withTimeout(fetchMarketProxy(symbol), 11000, null) : Promise.resolve(null),
-      wantFund ? withTimeout(fetchFundamentalsKeyless(symbol, lastBar.c), 12000, null) : Promise.resolve(null),
+      wantFund ? withTimeout(fetchFundamentalsKeyless(symbol, lastBar.c, (bars.meta && bars.meta.exchange) || ""), 14000, null) : Promise.resolve(null),
       withTimeout(fetchAuxSeries(symbol, CURRENT_SECTOR), 12000, null),
     ]);
     const mkt = mktRes.status === "fulfilled" ? mktRes.value : null;
@@ -1923,7 +2046,7 @@ async function warmSymbol(q) {
     log(`데이터 미리 준비 중: ${r.symbol} · ${bars.length}봉`, "mut");
     const settled = await Promise.allSettled([
       withTimeout(fetchMarketProxy(r.symbol), 11000, null),
-      withTimeout(fetchFundamentalsKeyless(r.symbol, last ? last.c : 0), 12000, null),
+      withTimeout(fetchFundamentalsKeyless(r.symbol, last ? last.c : 0, (r.bars.meta && r.bars.meta.exchange) || ""), 14000, null),
       withTimeout(fetchAuxSeries(r.symbol, CURRENT_SECTOR), 12000, null),
     ]);
     const pick = (x) => (x.status === "fulfilled" ? x.value : null);
@@ -2013,7 +2136,7 @@ async function loadFundamentals() {
   $("btnFund").disabled = true;
   $("tagFund").textContent = "수집 중…";
   try {
-    const f = await fetchFundamentalsKeyless(sym, lastClose);
+    const f = await fetchFundamentalsKeyless(sym, lastClose, (chartState.data && chartState.data.meta && chartState.data.meta.exchange) || "");
     if (!f.count) throw new Error("재무 항목을 찾지 못했습니다");
     const n = applyFundValues(f.values);
     log(f.stale
