@@ -113,7 +113,7 @@ input[type=range]:disabled{cursor:not-allowed;opacity:.65}
 .gname{font-size:10.5px;letter-spacing:1px;text-transform:uppercase;color:var(--dim2);margin-bottom:9px}
 
 /* results */
-.hero-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.hero-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:14px}
 @media (max-width:760px){.hero-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .metric{background:#0c111c;border:1px solid var(--line);border-radius:12px;padding:11px 12px}
 .metric .k{font-size:10.5px;color:var(--dim);letter-spacing:.4px;text-transform:uppercase;margin-bottom:4px}
@@ -297,6 +297,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
           <div class="metric"><div class="k">마지막 종가</div><div class="v" id="mLast">—</div><div class="d" id="mLastD">—</div></div>
           <div class="metric"><div class="k">예측가</div><div class="v" id="mPred">—</div><div class="d" id="mPredD">—</div></div>
           <div class="metric"><div class="k">예상 변동</div><div class="v" id="mChg">—</div><div class="d" id="mChgD">—</div></div>
+          <div class="metric"><div class="k">시나리오 종가</div><div class="v" id="mScen">—</div><div class="d" id="mScenD">등락 반영 경로</div></div>
           <div class="metric"><div class="k">신뢰 구간</div><div class="v" id="mBand" style="font-size:15px">—</div><div class="d" id="mBandD">—</div></div>
         </div>
         <div class="chartbox">
@@ -2293,6 +2294,16 @@ async function runPrediction() {
     $("mChgD").textContent = (predPrice - lastPrice >= 0 ? "+" : "") + fmtPrice(predPrice - lastPrice);
     $("mBand").textContent = `${fmtPrice(fc.lo[fc.lo.length - 1])} ~ ${fmtPrice(fc.hi[fc.hi.length - 1])}`;
     $("mBandD").textContent = `z=${cfg.zBand} · 불확실성 ×${cfg.uncert}`;
+    if (fc.scenario && fc.scenario.length) {
+      const sc = fc.scenario[fc.scenario.length - 1];
+      const scChg = sc / lastPrice - 1;
+      $("mScen").textContent = fmtPrice(sc);
+      $("mScen").className = "v " + (scChg > 0.001 ? "up" : scChg < -0.001 ? "down" : "flat");
+      $("mScenD").textContent = `${fmtPct(scChg)} · 등락 반영 경로`;
+    } else {
+      $("mScen").textContent = "—";
+      $("mScenD").textContent = "등락 반영 경로";
+    }
     $("chartTitle").textContent = CURRENT_NAME ? `${CURRENT_NAME} · ${symbol}` : symbol;
     $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()} · LSTM`;
 
