@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="preconnect" href="https://api.allorigins.win" crossorigin>
+<link rel="preconnect" href="https://r.jina.ai" crossorigin>
+<link rel="preconnect" href="https://api.codetabs.com" crossorigin>
+<link rel="dns-prefetch" href="https://query1.finance.yahoo.com">
 <title>Keras-Style Stock Forecaster · TF.js LSTM</title>
 <meta name="description" content="TensorFlow.js(Keras 계열 LSTM) 기반 주가 예측 대시보드. 종목과 목표일을 입력하면 학습된 모델이 예측 그래프를 그립니다." />
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -650,6 +654,16 @@ function demoBars(symbol, n = 1250) {
 
 /* 실제 재무제표 — Yahoo Finance fundamentals-timeseries (API 키 불필요) */
 async function fetchFundamentalsKeyless(symbol, lastClose) {
+  const ckey = "sf_fund_v1_" + symbol;
+  const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
+  if (hit && hit.values) {
+    const v = Object.assign({}, hit.values);
+    const r = hit.raw || {};
+    if (r.sh && lastClose && r.ni) v.fPer = clamp((r.sh * lastClose) / r.ni, 1, 200);
+    if (r.sh && lastClose && r.eq) v.fPbr = clamp((r.sh * lastClose) / r.eq, 0.1, 30);
+    if (r.sh && lastClose && r.div) v.fDiv = clamp((Math.abs(r.div) / (r.sh * lastClose)) * 100, 0, 20);
+    return { values: v, via: (hit.via || "") + "·캐시", asOf: hit.asOf, count: Object.keys(v).length };
+  }
   const types = [
     "annualTotalRevenue", "annualOperatingRevenue", "annualNetIncome", "annualNetIncomeCommonStockholders",
     "annualOperatingIncome", "annualStockholdersEquity", "annualTotalLiabilitiesNetMinorityInterest",
@@ -696,7 +710,12 @@ async function fetchFundamentalsKeyless(symbol, lastClose) {
   if (mc && last(div)) out.fDiv = clamp((Math.abs(last(div)) / mc) * 100, 0, 20);
 
   Object.keys(out).forEach((k) => { if (!Number.isFinite(out[k])) delete out[k]; });
-  return { values: out, via, asOf: eq.length ? eq[eq.length - 1].date : null, count: Object.keys(out).length };
+  const pack = {
+    values: out, via, asOf: eq.length ? eq[eq.length - 1].date : null, count: Object.keys(out).length,
+    raw: { sh: last(shares), ni: last(ni), eq: last(eq), div: last(div) },
+  };
+  cacheSet(ckey, pack);
+  return pack;
 }
 
 /* 시장 대비 베타 (가격 데이터에서 계산, 키 불필요) */
@@ -718,7 +737,7 @@ function betaVsMarket(bars, mktBars) {
 
 async function fetchHistory(symbol, years) {
   const key = "sf_hist_v2_" + symbol + "_" + years;
-  const cached = cacheGet(key, 60 * 60 * 1000);
+  const cached = cacheGet(key, 8 * 60 * 60 * 1000);
   if (cached) {
     const bars = Array.isArray(cached) ? cached : cached.bars;
     if (!Array.isArray(cached)) bars.meta = cached.meta || null;
@@ -1558,6 +1577,7 @@ async function resolveAndLoad(q) {
       // 표시 이름은 항상 실제로 받아온 심볼 기준으로 결정
       CURRENT_NAME = label || meta.name || koreanNameOfCode(s) || "";
       if (!CURRENT_SECTOR && meta.sector) CURRENT_SECTOR = meta.sector;
+      try { localStorage.setItem("sf_last_sym", s); } catch (e) {}
       log(`종목 확정: ${s}${CURRENT_NAME ? " · " + CURRENT_NAME : ""}${meta.exchange ? " · " + meta.exchange : ""}`, "ok");
       return { symbol: s, bars };
     } catch (e) { lastErr = e; }
@@ -1799,6 +1819,38 @@ async function runPrediction() {
 }
 
 /* =====================================================================
+   데이터 예열(미리 불러오기) — 학습은 하지 않음
+   ===================================================================== */
+let WARM_KEY = "", WARM_TIMER = null;
+function canWarm(q) {
+  const v = String(q || "").trim();
+  if (!v) return false;
+  if (/^\d{6}$/.test(v)) return true;
+  if (/[\uAC00-\uD7A3]/.test(v)) { const h = searchKoreanTicker(v); return !!(h[0] && h[0].name === v); }
+  return /^[A-Za-z][A-Za-z.\-]{0,11}$/.test(v);
+}
+async function warmSymbol(q) {
+  const key = String(q || "").trim().toLowerCase();
+  if (!key || key === WARM_KEY || RUNNING || !canWarm(q)) return;
+  WARM_KEY = key;
+  try {
+    const { symbol } = await resolveAndLoad(q);
+    if (RUNNING) return;
+    log(`데이터 미리 준비 중: ${symbol}`, "mut");
+    await Promise.allSettled([
+      withTimeout(fetchMarketProxy(symbol), 11000, null),
+      withTimeout(fetchFundamentalsKeyless(symbol, 0), 12000, null),
+      withTimeout(fetchAuxSeries(symbol, CURRENT_SECTOR), 12000, null),
+    ]);
+    log(`데이터 준비 완료 · 예측 실행을 누르면 바로 학습합니다`, "ok");
+  } catch (e) { WARM_KEY = ""; }
+}
+function scheduleWarm(q) {
+  clearTimeout(WARM_TIMER);
+  WARM_TIMER = setTimeout(() => { warmSymbol(q); }, 280);
+}
+
+/* =====================================================================
    UI WIRING
    ===================================================================== */
 function applyAutoUI() {
@@ -1895,6 +1947,7 @@ function init() {
 
   $("btnSearch").addEventListener("click", doSearch);
   $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") runPrediction(); });
+  $("q").addEventListener("input", (e) => scheduleWarm(e.target.value));
   $("btnRun").addEventListener("click", runPrediction);
   $("btnFund").addEventListener("click", loadFundamentals);
 
@@ -1933,6 +1986,10 @@ function init() {
   }
   renderAreaGrid();
   log("종목과 목표일을 입력하고 <b>예측 실행</b>을 누르세요. (자동 실행하지 않습니다)", "mut");
+
+  // 데이터만 미리 받아 두기 (학습은 버튼을 눌러야 시작)
+  const lastSym = (() => { try { return localStorage.getItem("sf_last_sym") || ""; } catch (e) { return ""; } })();
+  scheduleWarm($("q").value || lastSym);
 }
 document.addEventListener("DOMContentLoaded", init);
 </script>
