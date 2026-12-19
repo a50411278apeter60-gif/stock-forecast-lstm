@@ -2224,7 +2224,15 @@ async function doSearch() {
       b.onclick = () => { $("q").value = r.symbol; $("symHint").textContent = `${r.name} · ${r.symbol} · ${r.exchange}`; runPrediction(); };
       $("chips").appendChild(b);
     });
-    $("symHint").textContent = `${res.length}개 후보 · 하나를 누르면 바로 예측합니다.`;
+    if (res.length === 1) {
+      // 후보가 하나뿐이면 바로 선택하고 데이터만 미리 준비(학습은 버튼을 눌러야 시작)
+      const r = res[0];
+      $("q").value = r.symbol;
+      $("symHint").textContent = `${r.name} · ${r.symbol} · ${r.exchange} — 데이터를 준비합니다 (예측은 '예측 실행' 버튼)`;
+      warmSymbol(r.symbol);
+    } else {
+      $("symHint").textContent = `${res.length}개 후보 · 하나를 누르면 바로 예측합니다.`;
+    }
   } catch (e) {
     $("symHint").textContent = "검색 실패: " + e.message;
   }
