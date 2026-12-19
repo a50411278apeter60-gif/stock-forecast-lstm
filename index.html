@@ -423,6 +423,7 @@ const FUND_FIELDS = [
 const S = {};
 let FUND_MANUAL = false;   // 사용자가 재무 항목을 직접 고쳤는지 (자동 수집이 덮어쓰지 않도록)
 let FUND_COUNT = 0;        // 마지막으로 불러온 재무 항목 수 (0이면 아직 없음)
+const FUND_HINT_TEXT = "네이버 금융 연간 재무제표와 Yahoo Finance 연간 재무제표를 동시에 불러와 빈 항목을 서로 채웁니다. 키가 필요 없고, 종목을 불러올 때 자동으로 채워집니다(자동 조정 모드와 무관). 직접 고친 값은 자동 수집이 덮어쓰지 않습니다.";
 function setFundTag(count, tip) {
   if (count) FUND_COUNT = count;
   if (FUND_COUNT) {
@@ -501,6 +502,8 @@ const PROXIES = [
   { name: "allorigins-get", build: (u) => "https://api.allorigins.win/get?url=" + encodeURIComponent(u),
     unwrap: (t) => { try { const j = JSON.parse(t); return j.contents || ""; } catch (e) { return ""; } } },
   { name: "codetabs", build: (u) => "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u), unwrap: (t) => t },
+  { name: "corsproxy-io", build: (u) => "https://corsproxy.io/?url=" + encodeURIComponent(u), unwrap: (t) => t },
+  { name: "cors-eu", build: (u) => "https://cors.eu.org/" + u, unwrap: (t) => t },
   { name: "direct", build: (u) => u, unwrap: (t) => t },
 ];
 
@@ -592,6 +595,9 @@ const KR_ALIAS = {
   "엔씨": "엔씨소프트", "한전": "한국전력", "엘지전자": "LG전자", "현대중공업": "HD현대중공업",
   "삼성물산": "삼성물산", "크래프톤": "크래프톤", "카카오뱅크": "카카오뱅크", "셀트리온": "셀트리온",
 };
+/* 종목명 비교용 정규화: 공백·점·하이픈·괄호 등 모든 구두점 제거 ("하나.마이크론" = "하나 마이크론" = "하나마이크론") */
+const normKo = (s) => String(s || "").toLowerCase().replace(/[^0-9a-z가-힣]/g, "");
+
 const KR_MAP = (() => {
   const byName = new Map(), byCode = new Map(), byCodeSym = new Map();
   KR_TICKERS_RAW.split(",").forEach((pair) => {
@@ -599,7 +605,7 @@ const KR_MAP = (() => {
     if (i < 1) return;
     const name = pair.slice(0, i), symbol = pair.slice(i + 1);
     if (!name || !symbol) return;
-    byName.set(name.replace(/\s+/g, "").toLowerCase(), { name, symbol });
+    byName.set(normKo(name), { name, symbol });
     byCode.set(symbol.split(".")[0], name);
     byCodeSym.set(symbol.split(".")[0], symbol);
   });
@@ -638,9 +644,15 @@ function codeFromQuery(q) {
 }
 
 function searchKoreanTicker(query) {
-  let key = cleanQuery(query).replace(/\s+/g, "").toLowerCase();
-  if (KR_ALIAS[key]) key = KR_ALIAS[key].replace(/\s+/g, "").toLowerCase();
+  let key = normKo(cleanQuery(query));
+  const aliasHit = Object.keys(KR_ALIAS).map(normKo).find((k) => k === key);
+  if (aliasHit) key = normKo(KR_ALIAS[Object.keys(KR_ALIAS).find((a) => normKo(a) === key)]);
   if (!key) return [];
+  // 흔한 접미어(주/보통주) 제거 후 재시도
+  if (!KR_MAP.byName.has(key) && /(보통주|우선주|주)$/.test(key)) {
+    const k2 = key.replace(/(보통주|우선주|주)$/, "");
+    if (k2 && KR_MAP.byName.has(k2)) key = k2;
+  }
   const exact = [], pre = [], sub = [];
   for (const [n, v] of KR_MAP.byName) {
     if (n === key) exact.push(v);
@@ -1913,6 +1925,7 @@ async function runPrediction() {
       const keepManual = FUND_MANUAL && !auto;
       if (!keepManual) applyFundValues(fv.values);
       setFundTag(fv.count, `기준 ${fv.asOf} · ${fv.via}`);
+      $("fundHint").textContent = FUND_HINT_TEXT;
       if (fv.stale) {
         log(`재무제표는 마지막 저장값 사용 (기준 ${fv.asOf}, ${fv.count}개 항목) · 최신값은 백그라운드에서 갱신 중`, "warn");
       } else if (keepManual) {
@@ -1924,6 +1937,9 @@ async function runPrediction() {
       const msg = fundRes.status === "rejected" ? fundRes.reason.message : "항목 없음";
       log(`재무제표 수집 실패(${msg}) — 저장된 값도 없어 입력값을 사용합니다. '재무제표 자동 수집'을 다시 눌러 주세요.`, "warn");
       $("tagFund").textContent = "수집 실패";
+      $("tagFund").title = msg || "";
+      $("fundHint").textContent = `재무제표를 받지 못했습니다 (${msg}). 네트워크·프록시 문제일 수 있으니 '재무제표 다시 시도'를 눌러 주세요.`;
+      $("btnFund").textContent = "재무제표 다시 시도";
     }
     const beta = betaVsMarket(bars, mkt ? mkt.bars : null);
     if (beta !== null) { S.fBeta = +beta.toFixed(2); syncSlidersToUI(); }
@@ -2140,6 +2156,7 @@ async function warmSymbol(q) {
     if (fundV && fundV.count) {
       if ($("autoTune").checked || !FUND_MANUAL) applyFundValues(fundV.values);
       setFundTag(fundV.count, `기준 ${fundV.asOf} · ${fundV.via}`);
+      $("fundHint").textContent = FUND_HINT_TEXT;
       log(fundV.stale
         ? `재무제표 마지막 저장값 ${fundV.count}개 항목 사용 (기준 ${fundV.asOf})`
         : `재무제표 ${fundV.count}개 항목 준비 · 기준 ${fundV.asOf} · via ${fundV.via}`, fundV.stale ? "warn" : "ok");
@@ -2237,6 +2254,7 @@ async function loadFundamentals() {
       : `실제 재무제표 ${n}개 항목 반영 (${sym}) · 기준 ${f.asOf} · via ${f.via}`, f.stale ? "warn" : "ok");
     setFundTag(f.count, `기준 ${f.asOf} · ${f.via}`);
     $("btnFund").textContent = "재무제표 다시 불러오기";
+    $("fundHint").textContent = FUND_HINT_TEXT;
     $("fundHint").dataset.auto = "1";
   } catch (e) {
     log("재무 데이터 실패: " + e.message + " · 저장된 값도 없어 직접 입력값을 사용합니다.", "warn");
