@@ -1,0 +1,1454 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Keras-Style Stock Forecaster · TF.js LSTM</title>
+<meta name="description" content="TensorFlow.js(Keras 계열 LSTM) 기반 주가 예측 대시보드. 종목과 목표일을 입력하면 학습된 모델이 예측 그래프를 그립니다." />
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<style>
+:root{
+  --bg:#0a0d14; --bg2:#0f1420; --card:#121826; --card2:#161d2e;
+  --line:#222c42; --line2:#2d3a55;
+  --txt:#e8edf7; --dim:#8b98b3; --dim2:#66748f;
+  --mint:#4ee6b8; --mint2:#2dd4a7; --amber:#f5b544; --rose:#f2607a; --blue:#6aa9ff;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:
+    radial-gradient(1100px 600px at 12% -10%, rgba(78,230,184,.10), transparent 60%),
+    radial-gradient(900px 500px at 92% 0%, rgba(106,169,255,.09), transparent 55%),
+    var(--bg);
+  color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;
+  -webkit-font-smoothing:antialiased; line-height:1.5; min-height:100vh;
+}
+.wrap{max-width:1440px;margin:0 auto;padding:26px 20px 80px}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* header */
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.brand{display:flex;align-items:center;gap:13px}
+.logo{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;
+  background:linear-gradient(145deg,#4ee6b8,#1f8f75);color:#04211a;font-weight:800;font-size:19px;
+  box-shadow:0 6px 20px rgba(78,230,184,.25)}
+h1{font-size:19px;margin:0;letter-spacing:-.3px}
+.sub{font-size:12px;color:var(--dim);margin-top:1px}
+.hstats{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pill{font-size:11.5px;padding:6px 11px;border-radius:999px;border:1px solid var(--line2);
+  background:rgba(255,255,255,.02);color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.pill b{color:var(--txt);font-weight:600}
+.pill.ok{color:#9df3d5;border-color:rgba(78,230,184,.35);background:rgba(78,230,184,.07)}
+.pill.warn{color:#ffd79a;border-color:rgba(245,181,68,.35);background:rgba(245,181,68,.07)}
+
+/* layout */
+.grid{display:grid;grid-template-columns:376px minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:1080px){.grid{grid-template-columns:1fr}}
+.card{background:linear-gradient(180deg,var(--card),var(--bg2));border:1px solid var(--line);
+  border-radius:16px;padding:16px}
+.card h2{font-size:12.5px;text-transform:uppercase;letter-spacing:.9px;color:var(--dim);
+  margin:0 0 12px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card h2 .tag{font-size:10px;letter-spacing:.3px;text-transform:none;color:var(--dim2);border:1px solid var(--line2);
+  padding:2px 7px;border-radius:6px}
+.stack{display:flex;flex-direction:column;gap:14px}
+.panel{display:flex;flex-direction:column;gap:14px}
+
+/* inputs */
+label.fl{display:block;font-size:11.5px;color:var(--dim);margin-bottom:5px;letter-spacing:.2px}
+input[type=text],input[type=date],input[type=number],select{
+  width:100%;background:#0c111c;border:1px solid var(--line2);color:var(--txt);
+  border-radius:9px;padding:9px 11px;font-size:13.5px;font-family:inherit;outline:none;
+  transition:border-color .15s, box-shadow .15s}
+input:focus,select:focus{border-color:var(--mint2);box-shadow:0 0 0 3px rgba(78,230,184,.12)}
+input[type=date]{color-scheme:dark}
+.dual{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.inline{display:flex;gap:8px}
+.btn{border:1px solid var(--line2);background:#151d2d;color:var(--txt);border-radius:9px;
+  padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;
+  transition:.15s;white-space:nowrap}
+.btn:hover{border-color:var(--line2);background:#1b2437}
+.btn.primary{background:linear-gradient(150deg,#4ee6b8,#22a98a);border:none;color:#03231c;
+  box-shadow:0 6px 18px rgba(78,230,184,.22)}
+.btn.primary:hover{filter:brightness(1.06)}
+.btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.btn.wide{width:100%;padding:12px;font-size:14px}
+
+/* toggle */
+.togglerow{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  background:#0c111c;border:1px solid var(--line2);border-radius:12px;padding:11px 13px}
+.togglerow .tt{font-size:13px;font-weight:600}
+.togglerow .ts{font-size:11px;color:var(--dim);margin-top:2px}
+.switch{position:relative;width:52px;height:29px;flex:0 0 auto;cursor:pointer}
+.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+.track{position:absolute;inset:0;border-radius:999px;background:#1c2437;border:1px solid var(--line2);transition:.22s}
+.knob{position:absolute;top:3px;left:3px;width:21px;height:21px;border-radius:50%;background:#7d8aa6;
+  transition:.22s cubic-bezier(.4,1.4,.5,1)}
+.switch input:checked ~ .track{background:rgba(78,230,184,.22);border-color:rgba(78,230,184,.55)}
+.switch input:checked ~ .knob{left:27px;background:var(--mint);box-shadow:0 0 12px rgba(78,230,184,.7)}
+
+/* sliders */
+.sl{margin-bottom:11px}
+.sl:last-child{margin-bottom:0}
+.sl .top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:3px}
+.sl .nm{font-size:12px;color:#c3cee2}
+.sl .vl{font-size:11.5px;font-family:var(--mono);color:var(--mint);background:rgba(78,230,184,.08);
+  border:1px solid rgba(78,230,184,.18);padding:1px 7px;border-radius:6px;min-width:52px;text-align:right}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:16px;background:transparent;cursor:pointer;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:3px;background:#232d43}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;
+  background:var(--mint);margin-top:-5px;box-shadow:0 0 0 3px rgba(78,230,184,.15);transition:.12s}
+input[type=range]::-moz-range-track{height:4px;border-radius:3px;background:#232d43}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border:none;border-radius:50%;background:var(--mint)}
+input[type=range]:disabled::-webkit-slider-thumb{background:#4a5875;box-shadow:none}
+input[type=range]:disabled{cursor:not-allowed;opacity:.65}
+.group{border-top:1px dashed var(--line);padding-top:11px;margin-top:12px}
+.group:first-child{border-top:none;padding-top:0;margin-top:0}
+.gname{font-size:10.5px;letter-spacing:1px;text-transform:uppercase;color:var(--dim2);margin-bottom:9px}
+
+/* results */
+.hero-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+@media (max-width:760px){.hero-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.metric{background:#0c111c;border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+.metric .k{font-size:10.5px;color:var(--dim);letter-spacing:.4px;text-transform:uppercase;margin-bottom:4px}
+.metric .v{font-size:20px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.metric .d{font-size:11px;color:var(--dim2);margin-top:2px}
+.up{color:var(--mint)} .down{color:var(--rose)} .flat{color:var(--dim)}
+.chartbox{position:relative;background:#0b1018;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+canvas#chart{display:block;width:100%;height:420px}
+@media (max-width:760px){canvas#chart{height:320px}}
+.legend{display:flex;gap:16px;flex-wrap:wrap;padding:9px 13px;border-top:1px solid var(--line);
+  font-size:11.5px;color:var(--dim);background:rgba(255,255,255,.012)}
+.legend i{display:inline-block;width:16px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.legend .band{width:16px;height:9px;border-radius:2px;background:rgba(245,181,68,.22);border:1px solid rgba(245,181,68,.4)}
+.tip{position:absolute;pointer-events:none;background:rgba(9,13,20,.95);border:1px solid var(--line2);
+  border-radius:8px;padding:7px 9px;font-size:11.5px;font-family:var(--mono);color:var(--txt);
+  transform:translate(-50%,-115%);white-space:nowrap;opacity:0;transition:opacity .1s;z-index:5}
+.tip.on{opacity:1}
+table.diag{width:100%;border-collapse:collapse;font-size:12.5px}
+table.diag td{padding:6px 4px;border-bottom:1px solid var(--line)}
+table.diag td:first-child{color:var(--dim)}
+table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--txt)}
+.logbox{font-family:var(--mono);font-size:11.5px;color:#a9b6cd;background:#080c14;border:1px solid var(--line);
+  border-radius:10px;padding:11px;max-height:190px;overflow:auto;line-height:1.65}
+.logbox .ok{color:var(--mint)} .logbox .warn{color:var(--amber)} .logbox .err{color:var(--rose)}
+.logbox .mut{color:var(--dim2)}
+.bar{height:4px;background:#1b2333;border-radius:3px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--mint2),var(--mint));transition:width .2s}
+.disclaimer{font-size:11.5px;color:var(--dim2);border:1px solid var(--line);background:rgba(242,96,122,.04);
+  border-radius:12px;padding:12px 14px;line-height:1.65}
+.disclaimer b{color:#f7a8b6}
+.sr{display:none}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.chip{font-size:11px;padding:5px 9px;border-radius:7px;border:1px solid var(--line2);background:#0f1521;
+  color:var(--dim);cursor:pointer;transition:.15s}
+.chip:hover{border-color:var(--mint2);color:var(--mint)}
+.hint{font-size:11px;color:var(--dim2);margin-top:6px;line-height:1.5}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid rgba(4,35,28,.35);border-top-color:#04231c;
+  border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.foot{margin-top:26px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  font-size:11.5px;color:var(--dim2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">K</div>
+      <div>
+        <h1>Stock Forecaster · TF.js LSTM</h1>
+        <div class="sub">Keras 계열 LSTM을 브라우저에서 직접 학습 · 종목 + 목표일 입력 → 예측 그래프</div>
+      </div>
+    </div>
+    <div class="hstats">
+      <span class="pill" id="pillBackend">backend <b>—</b></span>
+      <span class="pill" id="pillData">data <b>—</b></span>
+      <span class="pill" id="pillAuto">자동 조정 <b>OFF</b></span>
+      <a class="pill" href="https://github.com" target="_blank" rel="noopener">GitHub Pages</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- ================= LEFT: CONTROLS ================= -->
+    <div class="panel">
+      <div class="card">
+        <h2>1 · 종목 &amp; 목표일 <span class="tag">필수</span></h2>
+        <div class="stack">
+          <div>
+            <label class="fl" for="q">종목명 또는 티커</label>
+            <div class="inline">
+              <input id="q" type="text" placeholder="예: 삼성전자 / AAPL / 005930 / TSLA" autocomplete="off" />
+              <button class="btn" id="btnSearch">검색</button>
+            </div>
+            <div class="chips" id="chips"></div>
+            <div class="hint" id="symHint">한국 종목은 6자리 코드 또는 이름으로 검색하세요. (예: 005930 → 005930.KS)</div>
+          </div>
+          <div class="dual">
+            <div>
+              <label class="fl" for="targetDate">예측할 날짜</label>
+              <input id="targetDate" type="date" />
+            </div>
+            <div>
+              <label class="fl" for="baseDate">기준(마지막 종가)일</label>
+              <input id="baseDate" type="text" readonly value="—" style="color:#8b98b3" />
+            </div>
+          </div>
+          <div class="togglerow">
+            <div>
+              <div class="tt">자동 조정 모드</div>
+              <div class="ts">켜면 회사 데이터에 맞춰 하이퍼파라미터를 AI가 자동 설정</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="autoTune" />
+              <span class="track"></span><span class="knob"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>2 · 학습 설정 <span class="tag" id="tagTrain">수동</span></h2>
+        <div id="trainingSliders"></div>
+      </div>
+
+      <div class="card">
+        <h2>3 · 예측 성향 · 리스크 <span class="tag" id="tagPred">수동</span></h2>
+        <div id="predictSliders"></div>
+      </div>
+
+      <div class="card">
+        <h2>4 · 회사 정보 · 재무제표 <span class="tag" id="tagFund">수동 입력</span></h2>
+        <div class="dual" id="fundInputs"></div>
+        <div class="group">
+          <div class="gname">재무 항목 반영 가중치</div>
+          <div id="fundSliders"></div>
+        </div>
+        <div class="group">
+          <div class="gname">실데이터 수집 (선택)</div>
+          <div class="inline">
+            <input id="avKey" type="text" placeholder="Alpha Vantage API 키 (무료)" autocomplete="off" />
+            <button class="btn" id="btnFund">불러오기</button>
+          </div>
+          <div class="hint">키를 넣으면 실제 재무제표(매출·이익·마진·PER·PBR·ROE·베타·배당)를 자동 수집합니다. 키가 없으면 가격·거래량 통계로 추정하고, 아래 값을 직접 고칠 수 있습니다.</div>
+        </div>
+      </div>
+
+      <button class="btn primary wide" id="btnRun">예측 실행</button>
+      <div class="bar"><i id="progBar"></i></div>
+      <div class="hint" id="runHint">종목과 목표일을 넣고 실행하세요. 브라우저에서 실제로 학습합니다(수십 초).</div>
+    </div>
+
+    <!-- ================= RIGHT: RESULTS ================= -->
+    <div class="panel">
+      <div class="card">
+        <h2><span id="chartTitle">예측 그래프</span> <span class="tag" id="chartMeta">대기 중</span></h2>
+        <div class="hero-metrics">
+          <div class="metric"><div class="k">마지막 종가</div><div class="v" id="mLast">—</div><div class="d" id="mLastD">—</div></div>
+          <div class="metric"><div class="k">예측가</div><div class="v" id="mPred">—</div><div class="d" id="mPredD">—</div></div>
+          <div class="metric"><div class="k">예상 변동</div><div class="v" id="mChg">—</div><div class="d" id="mChgD">—</div></div>
+          <div class="metric"><div class="k">신뢰 구간</div><div class="v" id="mBand" style="font-size:15px">—</div><div class="d" id="mBandD">—</div></div>
+        </div>
+        <div class="chartbox">
+          <canvas id="chart"></canvas>
+          <div class="tip" id="tip"></div>
+        </div>
+        <div class="legend">
+          <span><i style="background:#4ee6b8"></i>실제 종가</span>
+          <span><i style="background:#f5b544;background-image:repeating-linear-gradient(90deg,#f5b544 0 4px,transparent 4px 8px)"></i>AI 예측 경로</span>
+          <span><span class="band"></span>예측 신뢰 구간</span>
+          <span><i style="background:#6aa9ff"></i>이동평균(20)</span>
+        </div>
+      </div>
+
+      <div class="grid" style="grid-template-columns:1fr 1fr;gap:14px">
+        <div class="card">
+          <h2>모델 진단 <span class="tag">정직한 성능</span></h2>
+          <table class="diag" id="diagTable">
+            <tr><td>학습 샘플</td><td>—</td></tr>
+            <tr><td>검증 샘플</td><td>—</td></tr>
+            <tr><td>검증 MAPE (1일)</td><td>—</td></tr>
+            <tr><td>방향 적중률</td><td>—</td></tr>
+            <tr><td>최종 손실 (val MSE)</td><td>—</td></tr>
+            <tr><td>에폭 / 시간</td><td>—</td></tr>
+            <tr><td>파라미터 수</td><td>—</td></tr>
+          </table>
+          <div class="hint" style="margin-top:10px">MAPE는 검증 구간의 1일 앞 예측 오차입니다. 주가는 본질적으로 확률적이라 오차 0은 달성 불가능하며, 0에 가깝게 보이는 결과는 대부분 과적합입니다.</div>
+        </div>
+        <div class="card">
+          <h2>자동 조정 / 실행 로그 <span class="tag" id="logTag">idle</span></h2>
+          <div class="logbox" id="log"></div>
+        </div>
+      </div>
+
+      <div class="disclaimer">
+        <b>중요:</b> 이 도구는 교육·연구용 시뮬레이터입니다. 과거 가격과 재무 지표로 학습한 통계 모델은 미래 주가를 확정적으로 맞히지 못하며,
+        "정확도 거의 완벽"은 어떤 모델로도 보장할 수 없습니다(그렇게 보이면 과적합·미래정보 누출을 의심해야 합니다).
+        투자 판단의 근거로 사용하지 마세요.
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>TensorFlow.js · LSTM(Keras 계열) · 브라우저 내 학습 · 데이터: Yahoo Finance(프록시 경유)</span>
+    <span id="footBuild">single-file build</span>
+  </div>
+</div>
+<script>
+/* =====================================================================
+   Stock Forecaster — single file
+   · LSTM (Keras-style) trained in the browser with TensorFlow.js
+   · Data: Yahoo Finance chart API via CORS proxy
+   ===================================================================== */
+"use strict";
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const nz = (v, d = 0) => (Number.isFinite(v) ? v : d);
+
+/* ---------------- logging ---------------- */
+const logEl = () => $("log");
+function log(msg, cls = "") {
+  const el = logEl();
+  const t = new Date().toLocaleTimeString("ko-KR", { hour12: false });
+  const line = document.createElement("div");
+  line.className = cls;
+  line.innerHTML = `<span class="mut">${t}</span> ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+  $("logTag").textContent = cls === "err" ? "error" : "running";
+}
+function clearLog() { logEl().innerHTML = ""; }
+
+/* ---------------- number formatting ---------------- */
+function fmtPrice(v) {
+  if (!Number.isFinite(v)) return "—";
+  if (v >= 1000) return v.toLocaleString("ko-KR", { maximumFractionDigits: 0 });
+  if (v >= 10) return v.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
+  return v.toLocaleString("ko-KR", { maximumFractionDigits: 3 });
+}
+function fmtPct(v, digits = 2) {
+  if (!Number.isFinite(v)) return "—";
+  const s = (v * 100).toFixed(digits);
+  return (v > 0 ? "+" : "") + s + "%";
+}
+
+/* =====================================================================
+   SLIDER CONFIG  (사람이 아주 세밀하게 조정하는 모든 손잡이)
+   ===================================================================== */
+const TRAIN_SLIDERS = [
+  { id: "seqLen",  name: "시퀀스 길이 (lookback)", min: 10, max: 120, step: 1,   def: 24,  fmt: v => v + "일" },
+  { id: "units",   name: "LSTM 유닛 수",            min: 8,  max: 128, step: 4,   def: 32,  fmt: v => v },
+  { id: "layers",  name: "LSTM 레이어 수",          min: 1,  max: 3,   step: 1,   def: 1,   fmt: v => v + "층" },
+  { id: "dropout", name: "드롭아웃",                min: 0,  max: 0.6, step: 0.01,def: 0.15,fmt: v => v.toFixed(2) },
+  { id: "lrExp",   name: "학습률 (log10)",          min: -4, max: -2,  step: 0.05,def: -2.6,fmt: v => Math.pow(10, v).toFixed(4) },
+  { id: "epochs",  name: "에폭",                    min: 10, max: 300, step: 5,   def: 40,  fmt: v => v },
+  { id: "batch",   name: "배치 크기",               min: 8,  max: 128, step: 8,   def: 32,  fmt: v => v },
+  { id: "years",   name: "학습 데이터 기간",        min: 1,  max: 10,  step: 0.5, def: 5,   fmt: v => v + "년" },
+  { id: "valSplit",name: "검증 비율",               min: 0.05,max: 0.3,step: 0.01,def: 0.15,fmt: v => (v * 100).toFixed(0) + "%" },
+];
+const PRED_SLIDERS = [
+  { id: "trendW",  name: "추세 추종 (모델 신호)",   min: 0, max: 1, step: 0.01, def: 0.55, fmt: v => v.toFixed(2) },
+  { id: "revW",    name: "평균 회귀",               min: 0, max: 1, step: 0.01, def: 0.25, fmt: v => v.toFixed(2) },
+  { id: "momW",    name: "모멘텀 가중",             min: 0, max: 1, step: 0.01, def: 0.30, fmt: v => v.toFixed(2) },
+  { id: "volW",    name: "거래량 가중",             min: 0, max: 1, step: 0.01, def: 0.20, fmt: v => v.toFixed(2) },
+  { id: "fundW",   name: "재무(펀더멘털) 가중",     min: 0, max: 1, step: 0.01, def: 0.30, fmt: v => v.toFixed(2) },
+  { id: "mktW",    name: "시장 동조 가중",          min: 0, max: 1, step: 0.01, def: 0.20, fmt: v => v.toFixed(2) },
+  { id: "damping", name: "예측 감쇠 (먼 날일수록 약화)", min: 0.80, max: 0.999, step: 0.001, def: 0.985, fmt: v => v.toFixed(3) },
+  { id: "zBand",   name: "신뢰구간 z",              min: 0.5, max: 3, step: 0.1, def: 1.6, fmt: v => v.toFixed(1) + "σ" },
+  { id: "uncert",  name: "불확실성 확대 계수",      min: 0.5, max: 3, step: 0.1, def: 1.2, fmt: v => v.toFixed(1) },
+  { id: "capSigma",name: "일일 최대 변동 제한",     min: 1, max: 5, step: 0.5, def: 3, fmt: v => v.toFixed(1) + "σ" },
+];
+const FUND_SLIDERS = [
+  { id: "wRev",    name: "매출 성장 반영",   min: -1, max: 1, step: 0.05, def: 0.45, fmt: v => v.toFixed(2) },
+  { id: "wEps",    name: "이익 성장 반영",   min: -1, max: 1, step: 0.05, def: 0.50, fmt: v => v.toFixed(2) },
+  { id: "wMargin", name: "영업이익률 반영",  min: -1, max: 1, step: 0.05, def: 0.30, fmt: v => v.toFixed(2) },
+  { id: "wDebt",   name: "부채비율 반영",    min: -1, max: 1, step: 0.05, def: -0.30,fmt: v => v.toFixed(2) },
+  { id: "wPer",    name: "PER 반영",         min: -1, max: 1, step: 0.05, def: -0.35,fmt: v => v.toFixed(2) },
+  { id: "wPbr",    name: "PBR 반영",         min: -1, max: 1, step: 0.05, def: -0.20,fmt: v => v.toFixed(2) },
+  { id: "wRoe",    name: "ROE 반영",         min: -1, max: 1, step: 0.05, def: 0.40, fmt: v => v.toFixed(2) },
+  { id: "wBeta",   name: "베타(변동성) 반영",min: -1, max: 1, step: 0.05, def: -0.15,fmt: v => v.toFixed(2) },
+  { id: "wDiv",    name: "배당수익률 반영",  min: -1, max: 1, step: 0.05, def: 0.15, fmt: v => v.toFixed(2) },
+];
+const FUND_FIELDS = [
+  { id: "fRevG",  label: "매출 성장률 (%)",    def: 8,   min: -50, max: 200, step: 0.1 },
+  { id: "fEpsG",  label: "EPS 성장률 (%)",     def: 10,  min: -100,max: 300, step: 0.1 },
+  { id: "fMargin",label: "영업이익률 (%)",     def: 12,  min: -50, max: 80,  step: 0.1 },
+  { id: "fDebt",  label: "부채비율 (%)",       def: 80,  min: 0,   max: 600, step: 1 },
+  { id: "fPer",   label: "PER",                def: 15,  min: 1,   max: 200, step: 0.1 },
+  { id: "fPbr",   label: "PBR",                def: 1.8, min: 0.1, max: 30,  step: 0.05 },
+  { id: "fRoe",   label: "ROE (%)",            def: 12,  min: -50, max: 100, step: 0.1 },
+  { id: "fBeta",  label: "베타",               def: 1.0, min: 0.1, max: 3,   step: 0.01 },
+  { id: "fDiv",   label: "배당수익률 (%)",     def: 1.5, min: 0,   max: 20,  step: 0.05 },
+];
+
+const S = {};
+function loadSettings() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("sf_settings") || "{}"); } catch (e) {}
+  [...TRAIN_SLIDERS, ...PRED_SLIDERS, ...FUND_SLIDERS, ...FUND_FIELDS].forEach((c) => {
+    S[c.id] = (typeof saved[c.id] === "number" && Number.isFinite(saved[c.id])) ? saved[c.id] : c.def;
+  });
+}
+function saveSettings() {
+  try { localStorage.setItem("sf_settings", JSON.stringify(S)); } catch (e) {}
+}
+function renderSliders(containerId, cfg) {
+  const box = $(containerId);
+  box.innerHTML = "";
+  cfg.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "sl";
+    row.innerHTML = `
+      <div class="top"><span class="nm">${c.name}</span><span class="vl" id="v_${c.id}">${c.fmt(S[c.id])}</span></div>
+      <input type="range" id="r_${c.id}" min="${c.min}" max="${c.max}" step="${c.step}" value="${S[c.id]}" />`;
+    box.appendChild(row);
+    const r = row.querySelector("input");
+    r.addEventListener("input", () => {
+      S[c.id] = parseFloat(r.value);
+      $("v_" + c.id).textContent = c.fmt(S[c.id]);
+      saveSettings();
+      if (c.id === "zBand" || c.id === "uncert") redrawIfReady();
+    });
+    if (c.id === "lrExp") $("v_" + c.id).textContent = Math.pow(10, S[c.id]).toFixed(4);
+  });
+}
+function renderFundInputs() {
+  const box = $("fundInputs");
+  box.innerHTML = "";
+  FUND_FIELDS.forEach((c) => {
+    const d = document.createElement("div");
+    d.innerHTML = `<label class="fl" for="f_${c.id}">${c.label}</label>
+      <input type="number" id="f_${c.id}" min="${c.min}" max="${c.max}" step="${c.step}" value="${S[c.id]}" />`;
+    box.appendChild(d);
+    d.querySelector("input").addEventListener("input", (e) => {
+      S[c.id] = parseFloat(e.target.value) || 0;
+      saveSettings();
+    });
+  });
+}
+function syncSlidersToUI() {
+  [...TRAIN_SLIDERS, ...PRED_SLIDERS, ...FUND_SLIDERS].forEach((c) => {
+    const r = $("r_" + c.id);
+    if (r) { r.value = S[c.id]; $("v_" + c.id).textContent = c.id === "lrExp" ? Math.pow(10, S[c.id]).toFixed(4) : c.fmt(S[c.id]); }
+  });
+  FUND_FIELDS.forEach((c) => { const el = $("f_" + c.id); if (el) el.value = S[c.id]; });
+}
+function setSlidersDisabled(disabled) {
+  [...TRAIN_SLIDERS, ...PRED_SLIDERS, ...FUND_SLIDERS].forEach((c) => {
+    const r = $("r_" + c.id);
+    if (r) r.disabled = disabled;
+  });
+}
+
+/* =====================================================================
+   DATA LAYER — Yahoo Finance via CORS proxies
+   ===================================================================== */
+const PROXIES = [
+  { name: "allorigins", build: (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u), unwrap: (t) => t },
+  { name: "jina", build: (u) => "https://r.jina.ai/" + u,
+    unwrap: (t) => { const i = t.indexOf("{"), j = t.lastIndexOf("}"); return i >= 0 && j > i ? t.slice(i, j + 1) : ""; } },
+  { name: "allorigins-get", build: (u) => "https://api.allorigins.win/get?url=" + encodeURIComponent(u),
+    unwrap: (t) => { try { const j = JSON.parse(t); return j.contents || ""; } catch (e) { return ""; } } },
+  { name: "codetabs", build: (u) => "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u), unwrap: (t) => t },
+  { name: "direct", build: (u) => u, unwrap: (t) => t },
+];
+
+async function fetchText(url, ms = 14000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctl.signal, headers: { Accept: "application/json,text/plain,*/*" } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.text();
+  } finally { clearTimeout(timer); }
+}
+async function fetchJSONviaProxy(target) {
+  let lastErr = null;
+  for (const p of PROXIES) {
+    try {
+      const txt = await fetchText(p.build(target), p.name === "jina" ? 25000 : 14000);
+      const body = p.unwrap(txt);
+      if (!body || body.trim().startsWith("<")) throw new Error("non-JSON response");
+      const json = JSON.parse(body);
+      return { json, via: p.name };
+    } catch (e) { lastErr = e; }
+  }
+  throw new Error("데이터 요청 실패 (" + (lastErr ? lastErr.message : "unknown") + ")");
+}
+
+const YAHOO = "https://query1.finance.yahoo.com";
+const cacheGet = (k, ttl) => {
+  try {
+    const raw = localStorage.getItem(k);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (Date.now() - o.t > ttl) return null;
+    return o.v;
+  } catch (e) { return null; }
+};
+const cacheSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify({ t: Date.now(), v })); } catch (e) {} };
+
+/* symbol resolution */
+function looksKoreanCode(q) { return /^\d{6}$/.test(q.trim()); }
+
+async function searchSymbols(query) {
+  const q = query.trim();
+  const urls = [`${YAHOO}/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`];
+  const { json } = await fetchJSONviaProxy(urls[0]);
+  const quotes = (json.quotes || []).filter((x) => x.symbol && (x.quoteType === "EQUITY" || x.quoteType === "ETF" || x.quoteType === "INDEX"));
+  if (!quotes.length) throw new Error("검색 결과 없음: " + q);
+  return quotes.map((x) => ({
+    symbol: x.symbol, name: x.longname || x.shortname || x.symbol,
+    exchange: x.exchDisp || x.exchange || "", type: x.quoteType, sector: x.sector || "", industry: x.industry || "",
+  }));
+}
+
+/* 데모(합성) 데이터 — 실데이터 소스가 모두 막힐 때 모델 동작을 보여주기 위한 용도 */
+function demoBars(symbol, n = 1250) {
+  let h = 2166136261;
+  for (let i = 0; i < symbol.length; i++) { h ^= symbol.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let seed = (h >>> 0) || 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const dates = [];
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  while (dates.length < n) { d.setDate(d.getDate() - 1); if (d.getDay() !== 0 && d.getDay() !== 6) dates.push(new Date(d)); }
+  dates.reverse();
+  let price = 40 + ((h >>> 0) % 180);
+  const bars = [];
+  for (let i = 0; i < n; i++) {
+    const vol = 0.011 + 0.010 * Math.abs(Math.sin(i / 90));
+    const z = rnd() + rnd() + rnd() + rnd() - 2;
+    price = price * Math.exp(0.00035 + vol * z * 0.8);
+    const o = price * (1 + (rnd() - 0.5) * 0.005);
+    const hi = Math.max(o, price) * (1 + rnd() * 0.007);
+    const lo = Math.min(o, price) * (1 - rnd() * 0.007);
+    bars.push({ t: dates[i].getTime(), date: dates[i], o, h: hi, l: lo, c: price, v: 8e5 * (0.5 + rnd() * 1.5) });
+  }
+  return bars;
+}
+
+/* Alpha Vantage 일봉 (키가 있을 때 실데이터 소스) */
+async function fetchAVDaily(symbol, key, years) {
+  const url = `https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(symbol)}&outputsize=full&apikey=${encodeURIComponent(key)}`;
+  const j = JSON.parse(await fetchText(url, 20000));
+  const ts = j["Time Series (Daily)"];
+  if (!ts) throw new Error(j.Note || j.Information || "Alpha Vantage 일봉 없음");
+  const keys = Object.keys(ts).sort();
+  const bars = keys.map((k) => {
+    const r = ts[k];
+    return { t: new Date(k + "T00:00:00").getTime(), date: new Date(k + "T00:00:00"),
+      o: +r["1. open"], h: +r["2. high"], l: +r["3. low"], c: +r["4. close"], v: +r["5. volume"] };
+  }).filter((b) => Number.isFinite(b.c));
+  const cut = bars.slice(-Math.round(years * 252));
+  if (cut.length < 120) throw new Error("Alpha Vantage 데이터 부족");
+  return cut;
+}
+
+async function fetchHistory(symbol, years) {
+  const key = "sf_hist_" + symbol + "_" + years;
+  const cached = cacheGet(key, 60 * 60 * 1000);
+  if (cached) { log(`캐시 사용: ${symbol} (${cached.length}봉)`, "mut"); return cached; }
+  let avk = null; try { avk = localStorage.getItem("sf_avkey"); } catch (e) {}
+  if (avk) {
+    try {
+      const av = await fetchAVDaily(symbol, avk, years);
+      log(`가격 ${av.length}봉 수신 · ${symbol} · via alpha-vantage`, "ok");
+      cacheSet(key, av);
+      return av;
+    } catch (e) { log(`Alpha Vantage 실패(${e.message}) → 프록시 시도`, "warn"); }
+  }
+  const range = years >= 10 ? "10y" : Math.max(1, Math.ceil(years)) + "y";
+  const target = `${YAHOO}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d&includePrePost=false&events=div%2Csplit`;
+  const { json, via } = await fetchJSONviaProxy(target);
+  const r = json?.chart?.result?.[0];
+  if (!r || !r.timestamp) throw new Error("가격 데이터 없음: " + symbol);
+  const ts = r.timestamp, q = r.indicators.quote[0];
+  const bars = [];
+  for (let i = 0; i < ts.length; i++) {
+    const c = q.close?.[i], o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], v = q.volume?.[i];
+    if (!Number.isFinite(c)) continue;
+    bars.push({
+      t: ts[i] * 1000, date: new Date(ts[i] * 1000),
+      o: nz(o, c), h: nz(h, c), l: nz(l, c), c, v: nz(v, 0),
+    });
+  }
+  if (bars.length < 120) throw new Error("데이터가 너무 적습니다 (" + bars.length + "봉)");
+  log(`가격 ${bars.length}봉 수신 · ${symbol} · via ${via}`, "ok");
+  cacheSet(key, bars);
+  return bars;
+}
+
+async function fetchMarketProxy() {
+  // 시장 동조 계산용: S&P500 (없으면 코스피)
+  for (const idx of ["^GSPC", "^KS11"]) {
+    try {
+      const bars = await fetchHistory(idx, 2);
+      return { symbol: idx, bars };
+    } catch (e) { /* next */ }
+  }
+  return null;
+}
+
+async function fetchFundamentalsAV(symbol, key) {
+  const url = `https://www.alphavantage.co/query?function=OVERVIEW&symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(key)}`;
+  const txt = await fetchText(url, 20000);
+  const j = JSON.parse(txt);
+  if (j.Note || j.Information) throw new Error(j.Note || j.Information);
+  if (!j.Symbol) throw new Error("Alpha Vantage 응답에 데이터 없음");
+  const num = (v) => (v === "None" || v === "-" || v === undefined || v === null ? null : parseFloat(v));
+  const out = {
+    fRevG: num(j.QuarterlyRevenueGrowthYOY) !== null ? num(j.QuarterlyRevenueGrowthYOY) * 100 : null,
+    fEpsG: num(j.QuarterlyEarningsGrowthYOY) !== null ? num(j.QuarterlyEarningsGrowthYOY) * 100 : null,
+    fMargin: num(j.OperatingMarginTTM) !== null ? num(j.OperatingMarginTTM) * 100 : null,
+    fDebt: num(j.DebtEquityRatio) !== null ? num(j.DebtEquityRatio) * 100 : null,
+    fPer: num(j.PERatio),
+    fPbr: num(j.PriceToBookRatio),
+    fRoe: num(j.ReturnOnEquityTTM) !== null ? num(j.ReturnOnEquityTTM) * 100 : null,
+    fBeta: num(j.Beta),
+    fDiv: num(j.DividendYield) !== null ? num(j.DividendYield) * 100 : null,
+  };
+  return out;
+}
+
+/* =====================================================================
+   FEATURE ENGINEERING
+   ===================================================================== */
+const FEATURE_NAMES = [
+  "ret1","c/sma5","c/sma20","c/sma60","macd","rsi","bollB","atr","volZ",
+  "mom5","mom20","dd60",
+  "fGrowth","fMargin","fValue","fQuality",
+];
+const NF_PRICE = 12;
+const NF_FUND = FEATURE_NAMES.length - NF_PRICE;
+
+function smaAt(a, i, n) { if (i < n - 1) return NaN; let s = 0; for (let k = i - n + 1; k <= i; k++) s += a[k]; return s / n; }
+function sdAt(a, i, n, m) { if (i < n - 1) return NaN; if (m === undefined) m = smaAt(a, i, n); let s = 0; for (let k = i - n + 1; k <= i; k++) { const d = a[k] - m; s += d * d; } return Math.sqrt(s / n); }
+
+function priceFeatures(bars) {
+  const n = bars.length;
+  const c = bars.map((b) => b.c), v = bars.map((b) => b.v), h = bars.map((b) => b.h), l = bars.map((b) => b.l);
+  const ret = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) ret[i] = Math.log(c[i] / c[i - 1]);
+  // EMA
+  const ema = (arr, span) => { const k = 2 / (span + 1); const out = new Array(arr.length).fill(NaN); let e = arr[0]; out[0] = e; for (let i = 1; i < arr.length; i++) { e = arr[i] * k + e * (1 - k); out[i] = e; } return out; };
+  const e12 = ema(c, 12), e26 = ema(c, 26);
+  const macd = c.map((_, i) => (e12[i] - e26[i]) / c[i]);
+  // RSI 14 (Wilder)
+  const rsi = new Array(n).fill(50);
+  let ag = 0, al = 0;
+  for (let i = 1; i < n; i++) {
+    const ch = c[i] - c[i - 1], g = ch > 0 ? ch : 0, ls = ch < 0 ? -ch : 0;
+    if (i <= 14) { ag += g / 14; al += ls / 14; }
+    else { ag = (ag * 13 + g) / 14; al = (al * 13 + ls) / 14; }
+    rsi[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+  }
+  // ATR 14
+  const tr = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) tr[i] = Math.max(h[i] - l[i], Math.abs(h[i] - c[i - 1]), Math.abs(l[i] - c[i - 1]));
+  const atr = new Array(n).fill(NaN);
+  let a14 = 0;
+  for (let i = 1; i < n; i++) {
+    if (i <= 14) { a14 += tr[i] / 14; atr[i] = a14; }
+    else { a14 = (a14 * 13 + tr[i]) / 14; atr[i] = a14; }
+  }
+  const rows = [];
+  for (let i = 0; i < n; i++) {
+    const s5 = smaAt(c, i, 5), s20 = smaAt(c, i, 20), s60 = smaAt(c, i, 60);
+    const sd20 = sdAt(c, i, 20, s20);
+    const vm = smaAt(v, i, 20), vs = sdAt(v, i, 20, vm);
+    let mx = -Infinity; for (let k = Math.max(0, i - 59); k <= i; k++) mx = Math.max(mx, c[k]);
+    rows.push([
+      ret[i],
+      Number.isFinite(s5) ? c[i] / s5 - 1 : 0,
+      Number.isFinite(s20) ? c[i] / s20 - 1 : 0,
+      Number.isFinite(s60) ? c[i] / s60 - 1 : 0,
+      Number.isFinite(macd[i]) ? macd[i] : 0,
+      (rsi[i] - 50) / 50,
+      Number.isFinite(sd20) && sd20 > 0 ? (c[i] - (s20 - 2 * sd20)) / (4 * sd20) - 0.5 : 0,
+      Number.isFinite(atr[i]) && c[i] > 0 ? atr[i] / c[i] : 0,
+      Number.isFinite(vs) && vs > 0 ? clamp((v[i] - vm) / vs, -3, 3) : 0,
+      i >= 5 ? Math.log(c[i] / c[i - 5]) : 0,
+      i >= 20 ? Math.log(c[i] / c[i - 20]) : 0,
+      c[i] / mx - 1,
+    ]);
+  }
+  return { rows, ret, rsi };
+}
+
+const g1 = (v) => clamp(v, -1, 1);
+/* 모델 입력용 4개 요약 피처 */
+function fundColumns() {
+  return [
+    g1((S.fRevG / 30 + S.fEpsG / 40) / 2),
+    g1(S.fMargin / 25),
+    g1(((30 - S.fPer) / 30 + (3 - S.fPbr) / 3) / 2),
+    g1((S.fRoe / 20 - S.fDebt / 150) / 2),
+  ];
+}
+/* 예측 블렌딩용 9개 세부 신호 */
+function fundSignals() {
+  return [
+    g1(S.fRevG / 30), g1(S.fEpsG / 40), g1(S.fMargin / 25),
+    g1(-S.fDebt / 150), g1(-(S.fPer - 20) / 20), g1(-(S.fPbr - 2.5) / 2.5),
+    g1(S.fRoe / 20), g1(-(S.fBeta - 1) * 0.6), g1(S.fDiv / 3),
+  ];
+}
+
+function buildMatrix(bars) {
+  const { rows, ret, rsi } = priceFeatures(bars);
+  const fc = fundColumns();
+  const M = rows.map((r) => r.concat(fc));
+  return { M, ret, rsi, n: bars.length };
+}
+
+/* z-score normalization from training slice only (no leakage) */
+function fitScaler(M, from, to) {
+  const nf = M[0].length;
+  const mean = new Array(nf).fill(0), sd = new Array(nf).fill(0);
+  const cnt = to - from;
+  for (let i = from; i < to; i++) for (let j = 0; j < nf; j++) mean[j] += M[i][j] / cnt;
+  for (let i = from; i < to; i++) for (let j = 0; j < nf; j++) { const d = M[i][j] - mean[j]; sd[j] += (d * d) / cnt; }
+  for (let j = 0; j < nf; j++) sd[j] = Math.sqrt(sd[j]) || 1;
+  return { mean, sd };
+}
+function applyScaler(M, sc) {
+  const nf = sc.mean.length;
+  return M.map((r) => { const o = new Array(nf); for (let j = 0; j < nf; j++) o[j] = clamp((r[j] - sc.mean[j]) / sc.sd[j], -4, 4) / 4; return o; });
+}
+
+/* =====================================================================
+   AUTO TUNE  (자동 조정 모드의 두뇌)
+   ===================================================================== */
+function computeStats(bars, mktBars) {
+  const n = bars.length;
+  const c = bars.map((b) => b.c);
+  const rets = [];
+  for (let i = Math.max(1, n - 250); i < n; i++) rets.push(Math.log(c[i] / c[i - 1]));
+  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+  const sd = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length);
+  let acf1 = 0, num = 0, den = 0;
+  for (let i = 1; i < rets.length; i++) { num += (rets[i] - mean) * (rets[i - 1] - mean); }
+  for (let i = 0; i < rets.length; i++) den += (rets[i] - mean) ** 2;
+  acf1 = den > 0 ? num / den : 0;
+  const trend = n >= 60 ? Math.log(c[n - 1] / c[n - 61]) : 0;
+  const rsiArr = priceFeatures(bars).rsi;
+  const rsi = rsiArr[n - 1];
+  let mktCorr = 0;
+  if (mktBars && mktBars.length > 80) {
+    const mc = mktBars.map((b) => b.c);
+    const mr = [];
+    for (let i = 1; i < Math.min(mc.length, 130); i++) mr.push(Math.log(mc[mc.length - i] / mc[mc.length - i - 1]));
+    const sr = rets.slice(-mr.length);
+    const mm = mr.reduce((a, b) => a + b, 0) / mr.length, sm = sr.reduce((a, b) => a + b, 0) / sr.length;
+    let cov = 0, vm = 0, vs = 0;
+    for (let i = 0; i < mr.length; i++) { cov += (mr[i] - mm) * (sr[i] - sm); vm += (mr[i] - mm) ** 2; vs += (sr[i] - sm) ** 2; }
+    mktCorr = vm > 0 && vs > 0 ? cov / Math.sqrt(vm * vs) : 0;
+  }
+  return { annVol: sd * Math.sqrt(252), dailySd: sd, acf1, trend, rsi: nz(rsi, 50), mktCorr, n };
+}
+
+function autoTuneAll(bars, mktBars) {
+  const st = computeStats(bars, mktBars);
+  const volNorm = clamp(st.annVol / 0.60, 0.05, 1.6);        // 60% 연변동성 = 기준
+  const reasons = [];
+  const o = {};
+
+  o.seqLen = Math.round(clamp(30 - 12 * (volNorm - 0.4) + 10 * Math.abs(st.acf1), 16, 48));
+  reasons.push(`시퀀스 ${o.seqLen}일 ← 연변동성 ${(st.annVol * 100).toFixed(1)}%, 수익률 자기상관 ${st.acf1.toFixed(3)}`);
+
+  o.units = Math.round(clamp(24 + 28 * (1 - clamp(volNorm, 0, 1)) + 12 * Math.abs(st.acf1), 16, 56) / 4) * 4;
+  reasons.push(`LSTM 유닛 ${o.units} ← 신호 대비 잡음 비율(변동성 역수)`);
+
+  o.layers = volNorm < 0.45 && Math.abs(st.acf1) > 0.04 && bars.length > 900 ? 2 : 1;
+  reasons.push(`레이어 ${o.layers}층 ← 데이터 ${bars.length}봉 · 변동성 ${volNorm > 0.85 ? "높음(과적합 방지)" : "보통"}`);
+
+  o.dropout = +clamp(0.10 + 0.30 * clamp(volNorm, 0, 1.2), 0.05, 0.5).toFixed(2);
+  reasons.push(`드롭아웃 ${o.dropout} ← 잡음이 클수록 정규화 강화`);
+
+  o.lrExp = +clamp(-2.4 - 0.5 * (volNorm - 0.5), -3.6, -2.1).toFixed(2);
+  reasons.push(`학습률 ${Math.pow(10, o.lrExp).toFixed(4)} ← 변동성·샘플 수 기반 안정 구간`);
+
+  o.epochs = Math.round(clamp(28 + 34 * (1 - clamp(volNorm, 0, 1)), 20, 60) / 5) * 5;
+  reasons.push(`에폭 ${o.epochs} ← 과적합 방지 상한 적용`);
+
+  o.batch = bars.length > 1500 ? 48 : 32;
+  o.valSplit = 0.15;
+  o.years = clamp(Math.ceil(bars.length / 252), 2, 10);
+  reasons.push(`배치 ${o.batch} · 검증 ${(o.valSplit * 100).toFixed(0)}% · 기간 ${o.years}년`);
+
+  // 성향: 자기상관 > 0 → 추세, < 0 → 회귀
+  const trendBias = clamp(0.5 + 1.6 * st.acf1 + 0.35 * Math.tanh(st.trend * 2), 0.1, 0.95);
+  o.trendW = +trendBias.toFixed(2);
+  o.revW = +(1 - trendBias).toFixed(2);
+  o.momW = +clamp(0.15 + 0.5 * Math.abs(st.acf1) * 6, 0.1, 0.6).toFixed(2);
+  o.volW = 0.2;
+  o.fundW = +clamp(0.20 + 0.25 * (1 - clamp(volNorm, 0, 1)), 0.15, 0.5).toFixed(2);
+  o.mktW = +clamp(Math.abs(st.mktCorr), 0.05, 0.6).toFixed(2);
+  reasons.push(`추세 ${o.trendW} / 회귀 ${o.revW} ← 자기상관 ${st.acf1 >= 0 ? "양(+)" : "음(-)"}, 60일 추세 ${(st.trend * 100).toFixed(1)}%`);
+  reasons.push(`시장 동조 ${o.mktW} ← 지수 상관계수 ${st.mktCorr.toFixed(2)}`);
+
+  o.damping = +clamp(0.995 - 0.035 * clamp(volNorm, 0, 1.3), 0.9, 0.995).toFixed(3);
+  o.zBand = 1.6;
+  o.uncert = +clamp(0.8 + 0.6 * clamp(volNorm, 0, 1.3), 0.8, 2.0).toFixed(1);
+  o.capSigma = 3;
+  reasons.push(`감쇠 ${o.damping} · 불확실성 ×${o.uncert} ← 장기 예측일수록 신호를 약화`);
+
+  // 재무 가중치: 값의 크기에 따라 자동 배분
+  const fz = {
+    wRev: S.fRevG / 30, wEps: S.fEpsG / 40, wMargin: S.fMargin / 25,
+    wDebt: -S.fDebt / 150, wPer: -(S.fPer - 20) / 20,
+    wPbr: -(S.fPbr - 2.5) / 2.5, wRoe: S.fRoe / 20,
+    wBeta: -(S.fBeta - 1) * 0.6, wDiv: S.fDiv / 3,
+  };
+  Object.keys(fz).forEach((k) => { o[k] = +clamp(fz[k], -1, 1).toFixed(2); });
+  reasons.push(`재무 가중치 자동 배분 ← 성장 ${S.fRevG.toFixed(1)}% / 이익 ${S.fEpsG.toFixed(1)}% / PER ${S.fPer.toFixed(1)} / ROE ${S.fRoe.toFixed(1)}%`);
+
+  return { settings: o, stats: st, reasons };
+}
+
+/* =====================================================================
+   MODEL — LSTM (Keras 계열 아키텍처를 tf.js로 구현)
+   ===================================================================== */
+function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd) {
+  const nf = Ms[0].length;
+  const count = Math.max(0, tTo - tFrom + 1);
+  const X = new Float32Array(count * seqLen * nf);
+  const Y = new Float32Array(count);
+  let p = 0;
+  for (let t = tFrom; t <= tTo; t++) {
+    for (let k = 0; k < seqLen; k++) {
+      const row = Ms[t - seqLen + 1 + k];
+      for (let j = 0; j < nf; j++) X[p++] = row[j];
+    }
+    Y[t - tFrom] = rets[t + 1] / retStd;
+  }
+  return { X, Y, count, nf };
+}
+
+async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
+  const retStd = (() => {
+    let s = 0, c = 0;
+    for (let t = tFrom; t <= tTo; t++) { s += rets[t + 1] ** 2; c++; }
+    return Math.sqrt(s / c) || 0.01;
+  })();
+  const seq = makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd);
+  const valCount = Math.max(8, Math.round(seq.count * cfg.valSplit));
+  const trainCount = seq.count - valCount;
+  if (trainCount < 30) throw new Error("학습 샘플 부족 (" + trainCount + "개) — 기간을 늘리세요");
+
+  const nf = seq.nf;
+  const slice = (arr, from, len) => arr.subarray(from, from + len);
+  const xs = tf.tensor3d(slice(seq.X, 0, trainCount * seqLen * nf), [trainCount, seqLen, nf]);
+  const ys = tf.tensor2d(slice(seq.Y, 0, trainCount), [trainCount, 1]);
+  const xv = tf.tensor3d(slice(seq.X, trainCount * seqLen * nf, valCount * seqLen * nf), [valCount, seqLen, nf]);
+  const yv = tf.tensor2d(slice(seq.Y, trainCount, valCount), [valCount, 1]);
+
+  const model = tf.sequential();
+  const units = Math.max(8, Math.round(cfg.units));
+  model.add(tf.layers.lstm({
+    units, inputShape: [seqLen, nf], returnSequences: cfg.layers > 1,
+    dropout: cfg.dropout, kernelInitializer: "glorotUniform",
+  }));
+  for (let i = 1; i < cfg.layers; i++) {
+    model.add(tf.layers.lstm({
+      units: Math.max(8, Math.round(units * (i === 1 ? 0.6 : 0.5))),
+      returnSequences: i < cfg.layers - 1, dropout: cfg.dropout,
+    }));
+  }
+  model.add(tf.layers.dense({ units: 16, activation: "relu" }));
+  model.add(tf.layers.dropout({ rate: cfg.dropout }));
+  model.add(tf.layers.dense({ units: 1 }));
+
+  model.compile({
+    optimizer: tf.train.adam(Math.pow(10, cfg.lrExp)),
+    loss: "meanSquaredError",
+    metrics: ["mae"],
+  });
+
+  const nParams = model.countParams();
+  const t0 = performance.now();
+  let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
+  const patience = Math.max(6, Math.round(cfg.epochs * 0.2));
+  const hist = await model.fit(xs, ys, {
+    epochs: cfg.epochs, batchSize: cfg.batch, shuffle: true,
+    validationData: [xv, yv], verbose: 0,
+    callbacks: {
+      onEpochEnd: async (ep, logs) => {
+        const v = nz(logs.val_loss, logs.loss);
+        if (v < bestVal - 1e-6) { bestVal = v; bestEpoch = ep + 1; sinceBest = 0; }
+        else sinceBest++;
+        onEpoch(ep + 1, cfg.epochs, logs.loss, v);
+        if (sinceBest >= patience) { model.stopTraining = true; }
+        await tf.nextFrame();
+      },
+    },
+  });
+  const secs = (performance.now() - t0) / 1000;
+
+  // ---- validation metrics (1-step ahead) ----
+  const preds = tf.tidy(() => model.predict(xv).dataSync());
+  let mapeSum = 0, dirHit = 0, dirTot = 0, absErrSum = 0, baseSum = 0;
+  const resid = [];
+  for (let i = 0; i < valCount; i++) {
+    const tIdx = tFrom + trainCount + i;
+    const rHat = preds[i] * retStd;
+    const rAct = rets[tIdx + 1];
+    const pPrev = rets._closes[tIdx];
+    const pHat = pPrev * Math.exp(rHat);
+    const pAct = rets._closes[tIdx + 1];
+    const ape = Math.abs(pHat - pAct) / pAct;
+    mapeSum += ape;
+    baseSum += Math.abs(pPrev - pAct) / pAct;
+    absErrSum += Math.abs(pHat - pAct);
+    if (Math.abs(rAct) > 1e-6) { dirTot++; if (Math.sign(rHat) === Math.sign(rAct)) dirHit++; }
+    resid.push(rHat - rAct);
+  }
+  const residSd = Math.sqrt(resid.reduce((a, b) => a + b * b, 0) / Math.max(1, resid.length));
+  const metrics = {
+    mape: mapeSum / Math.max(1, valCount),
+    baselineMape: baseSum / Math.max(1, valCount),
+    bestEpoch,
+    mae: absErrSum / Math.max(1, valCount),
+    dirAcc: dirTot ? dirHit / dirTot : 0,
+    valLoss: bestVal,
+    residSd,
+    trainCount, valCount, nParams, secs, retStd,
+    epochsRun: hist.history.loss.length,
+  };
+  xs.dispose(); ys.dispose(); xv.dispose(); yv.dispose();
+  return { model, metrics };
+}
+
+/* ---- 미래 경로 예측 ---- */
+function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
+  const { fundScore, mktDaily, avgVol } = extra;
+  let ext = bars.slice(-260).map((b) => ({ ...b }));
+  const out = { dates: [], path: [], lo: [], hi: [], returns: [] };
+  const dates = [];
+  let d = new Date(bars[bars.length - 1].date);
+  while (dates.length < h) {
+    d = new Date(d.getTime() + 86400000);
+    if (d.getDay() !== 0 && d.getDay() !== 6) dates.push(new Date(d));
+  }
+  const seqLen = cfg.seqLen;
+  const lastReal = bars[bars.length - 1].c;
+  let price = lastReal;
+  const sigma = Math.max(1e-4, retStd);
+  const wsum = Math.max(1e-6, cfg.trendW + cfg.revW + cfg.momW + cfg.volW + cfg.fundW + cfg.mktW);
+
+  for (let s = 1; s <= h; s++) {
+    if (ext.length > 300) ext = ext.slice(-200);
+    const { M, ret } = buildMatrix(ext);
+    const Ms = applyScaler(M, sc);
+    const n = Ms.length;
+    const win = Ms.slice(n - seqLen, n);
+    if (win.length < seqLen) break;
+    const rModel = tf.tidy(() => {
+      const inp = tf.tensor3d([win], [1, seqLen, win[0].length]);
+      const p = model.predict(inp);
+      const v = p.dataSync()[0];
+      return v;
+    }) * retStd;
+
+    const closes = ext.map((b) => b.c);
+    const n2 = closes.length;
+    const sma20 = smaAt(closes, n2 - 1, 20) || price;
+    const mom20 = n2 > 20 ? Math.log(closes[n2 - 1] / closes[n2 - 21]) : 0;
+    const r5 = n2 > 5 ? Math.log(closes[n2 - 1] / closes[n2 - 6]) : 0;
+    const vols = ext.map((b) => b.v);
+    const vm = smaAt(vols, n2 - 1, 20) || avgVol, vs = sdAt(vols, n2 - 1, 20, vm) || 1;
+    const volZ = clamp((vols[n2 - 1] - vm) / (vs || 1), -3, 3);
+
+    const revSig = 0.020 * Math.log(sma20 / price);          // 평균 회귀
+    const momSig = 0.5 * (mom20 / 20);                        // 모멘텀 지속
+    const volSig = 0.0008 * volZ * Math.sign(r5 || 1);        // 거래량 급증 방향
+    const fundSig = 0.0008 * fundScore;                       // 재무 스코어
+    const mktSig = 0.5 * mktDaily;                            // 시장 동조
+
+    let r = (cfg.trendW * rModel + cfg.revW * revSig + cfg.momW * momSig +
+             cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig) / wsum;
+    r *= Math.pow(cfg.damping, s);
+    r = clamp(r, -cfg.capSigma * sigma, cfg.capSigma * sigma);
+    if (!Number.isFinite(r)) r = 0;
+
+    price = price * Math.exp(r);
+    const cumSd = sigma * Math.sqrt(s) * cfg.uncert;
+    out.dates.push(dates[s - 1]);
+    out.path.push(price);
+    out.returns.push(r);
+    out.lo.push(price * Math.exp(-cfg.zBand * cumSd));
+    out.hi.push(price * Math.exp(cfg.zBand * cumSd));
+    ext.push({ t: dates[s - 1].getTime(), date: dates[s - 1], o: price, h: price, l: price, c: price, v: vm || avgVol });
+  }
+  return out;
+}
+
+function fundScoreFromWeights() {
+  const cols = fundSignals();
+  const w = [S.wRev, S.wEps, S.wMargin, S.wDebt, S.wPer, S.wPbr, S.wRoe, S.wBeta, S.wDiv];
+  let s = 0, ws = 0;
+  for (let i = 0; i < cols.length; i++) { s += w[i] * cols[i]; ws += Math.abs(w[i]); }
+  return ws > 0 ? s / ws : 0;
+}
+
+/* =====================================================================
+   CHART (canvas, no dependencies)
+   ===================================================================== */
+const chartState = { data: null };
+function drawChart() {
+  const cv = $("chart");
+  const data = chartState.data;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (!data) return;
+
+  const padL = 12, padR = 74, padT = 18, padB = 30;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const hist = data.hist, fc = data.fc;
+  const nH = hist.closes.length, nF = fc.path.length;
+  const total = nH + nF;
+  let lo = Infinity, hi = -Infinity;
+  hist.closes.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
+  fc.lo.forEach((v) => { lo = Math.min(lo, v); });
+  fc.hi.forEach((v) => { hi = Math.max(hi, v); });
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) { hi = lo + 1; }
+  const padY = (hi - lo) * 0.12;
+  lo -= padY; hi += padY;
+  const x = (i) => padL + (total <= 1 ? 0 : (i / (total - 1)) * plotW);
+  const y = (v) => padT + plotH - ((v - lo) / (hi - lo)) * plotH;
+
+  // grid + y labels
+  g.font = "11px ui-monospace, monospace";
+  g.textBaseline = "middle";
+  const ticks = 5;
+  for (let i = 0; i <= ticks; i++) {
+    const v = lo + ((hi - lo) * i) / ticks;
+    const yy = y(v);
+    g.strokeStyle = "rgba(255,255,255,.055)";
+    g.beginPath(); g.moveTo(padL, yy); g.lineTo(W - padR + 6, yy); g.stroke();
+    g.fillStyle = "#5f6d87"; g.textAlign = "left";
+    g.fillText(fmtPrice(v), W - padR + 12, yy);
+  }
+  // x labels
+  const allDates = hist.dates.concat(fc.dates);
+  const stepX = Math.max(1, Math.floor(total / 6));
+  g.textAlign = "center"; g.textBaseline = "top"; g.fillStyle = "#5f6d87";
+  for (let i = 0; i < total; i += stepX) {
+    const d = allDates[i]; if (!d) continue;
+    g.fillText(`${d.getMonth() + 1}/${d.getDate()}`, x(i), H - padB + 8);
+  }
+
+  // confidence band
+  if (nF > 0) {
+    g.beginPath();
+    const startX = x(nH - 1), startY = y(hist.closes[nH - 1]);
+    g.moveTo(startX, startY);
+    for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), y(fc.hi[i]));
+    for (let i = nF - 1; i >= 0; i--) g.lineTo(x(nH + i), y(fc.lo[i]));
+    g.closePath();
+    const bg = g.createLinearGradient(0, padT, 0, padT + plotH);
+    bg.addColorStop(0, "rgba(245,181,68,.26)");
+    bg.addColorStop(1, "rgba(245,181,68,.06)");
+    g.fillStyle = bg; g.fill();
+    g.strokeStyle = "rgba(245,181,68,.30)"; g.lineWidth = 1; g.stroke();
+  }
+
+  // history area
+  g.beginPath();
+  g.moveTo(x(0), y(hist.closes[0]));
+  for (let i = 1; i < nH; i++) g.lineTo(x(i), y(hist.closes[i]));
+  g.lineTo(x(nH - 1), padT + plotH); g.lineTo(x(0), padT + plotH); g.closePath();
+  const ag = g.createLinearGradient(0, padT, 0, padT + plotH);
+  ag.addColorStop(0, "rgba(78,230,184,.22)");
+  ag.addColorStop(1, "rgba(78,230,184,0)");
+  g.fillStyle = ag; g.fill();
+
+  // MA20
+  if (hist.ma20 && hist.ma20.length) {
+    g.beginPath(); let started = false;
+    hist.ma20.forEach((v, i) => {
+      if (!Number.isFinite(v)) return;
+      if (!started) { g.moveTo(x(i), y(v)); started = true; } else g.lineTo(x(i), y(v));
+    });
+    g.strokeStyle = "rgba(106,169,255,.55)"; g.lineWidth = 1.2; g.stroke();
+  }
+
+  // history line
+  g.beginPath();
+  for (let i = 0; i < nH; i++) { const px = x(i), py = y(hist.closes[i]); i ? g.lineTo(px, py) : g.moveTo(px, py); }
+  g.strokeStyle = "#4ee6b8"; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+
+  // divider
+  const dx = x(nH - 1);
+  g.setLineDash([4, 5]); g.strokeStyle = "rgba(255,255,255,.22)"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(dx, padT); g.lineTo(dx, padT + plotH); g.stroke(); g.setLineDash([]);
+
+  // forecast line
+  if (nF > 0) {
+    g.beginPath();
+    g.moveTo(x(nH - 1), y(hist.closes[nH - 1]));
+    for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), y(fc.path[i]));
+    g.setLineDash([6, 5]); g.strokeStyle = "#f5b544"; g.lineWidth = 2.2; g.stroke(); g.setLineDash([]);
+
+    // target point
+    const tx = x(nH + nF - 1), ty = y(fc.path[nF - 1]);
+    g.beginPath(); g.arc(tx, ty, 4.5, 0, Math.PI * 2);
+    g.fillStyle = "#f5b544"; g.fill();
+    g.strokeStyle = "#0b1018"; g.lineWidth = 2; g.stroke();
+    const lbl = fmtPrice(fc.path[nF - 1]);
+    g.font = "600 11.5px ui-monospace, monospace";
+    const tw = g.measureText(lbl).width + 12;
+    const bx = Math.min(tx + 8, W - padR - tw - 2), by = ty - 9;
+    g.fillStyle = "rgba(245,181,68,.16)"; g.strokeStyle = "rgba(245,181,68,.5)"; g.lineWidth = 1;
+    roundRect(g, bx, by, tw, 19, 6); g.fill(); g.stroke();
+    g.fillStyle = "#ffd79a"; g.textAlign = "left"; g.textBaseline = "middle";
+    g.fillText(lbl, bx + 6, by + 10);
+  }
+
+  // last actual marker
+  const lx = x(nH - 1), ly = y(hist.closes[nH - 1]);
+  g.beginPath(); g.arc(lx, ly, 3.4, 0, Math.PI * 2); g.fillStyle = "#4ee6b8"; g.fill();
+
+  chartState.geom = { padL, padR, padT, padB, plotW, plotH, total, nH, nF, lo, hi, W, H };
+}
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+}
+function redrawIfReady() { if (chartState.data) drawChart(); }
+window.addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(redrawIfReady, 120); });
+
+/* hover tooltip */
+$("chart").addEventListener("mousemove", (e) => {
+  const d = chartState.data, geo = chartState.geom, tip = $("tip");
+  if (!d || !geo) return;
+  const rect = e.currentTarget.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const { padL, plotW, total, nH, lo, hi, padT, plotH } = geo;
+  const idx = Math.round(((mx - padL) / plotW) * (total - 1));
+  if (idx < 0 || idx >= total) { tip.classList.remove("on"); return; }
+  const dates = d.hist.dates.concat(d.fc.dates);
+  let price, label;
+  if (idx < nH) { price = d.hist.closes[idx]; label = "실제"; }
+  else { price = d.fc.path[idx - nH]; label = "예측"; }
+  const yy = padT + plotH - ((price - lo) / (hi - lo)) * plotH;
+  if (Math.abs(my - yy) > 40) { tip.classList.remove("on"); return; }
+  const dt = dates[idx];
+  tip.innerHTML = `${dt.getFullYear()}.${String(dt.getMonth() + 1).padStart(2, "0")}.${String(dt.getDate()).padStart(2, "0")}<br>${label} ${fmtPrice(price)}`;
+  tip.style.left = (padL + (idx / (total - 1)) * plotW) + "px";
+  tip.style.top = yy + "px";
+  tip.classList.add("on");
+});
+$("chart").addEventListener("mouseleave", () => $("tip").classList.remove("on"));
+
+/* =====================================================================
+   ORCHESTRATION
+   ===================================================================== */
+let RUNNING = false;
+let CURRENT_SYMBOL = null;
+let CURRENT_NAME = "";
+
+const cfgFromSettings = () => ({
+  seqLen: Math.round(S.seqLen), units: Math.round(S.units), layers: Math.round(S.layers),
+  dropout: S.dropout, lrExp: S.lrExp, epochs: Math.round(S.epochs), batch: Math.round(S.batch),
+  years: S.years, valSplit: S.valSplit,
+  trendW: S.trendW, revW: S.revW, momW: S.momW, volW: S.volW, fundW: S.fundW, mktW: S.mktW,
+  damping: S.damping, zBand: S.zBand, uncert: S.uncert, capSigma: S.capSigma,
+});
+
+function tradingDays(fromDate, toDate) {
+  let d = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+  const end = new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate());
+  let n = 0;
+  while (d < end) { d = new Date(d.getTime() + 86400000); const w = d.getDay(); if (w !== 0 && w !== 6) n++; }
+  return n;
+}
+
+async function resolveAndLoad(q) {
+  const tries = [];
+  const up = q.trim();
+  if (looksKoreanCode(up)) { tries.push(up + ".KS", up + ".KQ", up); }
+  else if (/^[A-Za-z0-9.\-^=]{1,12}$/.test(up)) { tries.push(up.toUpperCase()); }
+  else {
+    log(`종목명 검색: "${up}"`, "mut");
+    const found = await searchSymbols(up);
+    if (found.length) { tries.push(found[0].symbol); CURRENT_NAME = found[0].name; log(`→ ${found[0].symbol} (${found[0].name})`, "ok"); }
+  }
+  let lastErr = null;
+  for (const s of tries) {
+    try { const bars = await fetchHistory(s, Math.max(2, S.years)); return { symbol: s, bars }; }
+    catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error("종목을 찾을 수 없습니다: " + up);
+}
+
+async function runPrediction() {
+  if (RUNNING) return;
+  const q = $("q").value.trim();
+  const targetStr = $("targetDate").value;
+  if (!q) { log("종목을 입력하세요.", "err"); return; }
+  if (!targetStr) { log("예측할 날짜를 선택하세요.", "err"); return; }
+
+  RUNNING = true;
+  clearLog();
+  $("btnRun").disabled = true;
+  $("btnRun").innerHTML = '<span class="spin"></span>학습 중…';
+  $("progBar").style.width = "2%";
+  $("runHint").textContent = "모델을 학습하고 있습니다. 브라우저 CPU/GPU를 사용합니다.";
+  $("logTag").textContent = "running";
+
+  try {
+    const auto = $("autoTune").checked;
+    log(`모드: <b>${auto ? "자동 조정" : "수동 조정"}</b> · backend ${tf.getBackend()}`);
+
+    // 1) data
+    let symbol, bars, isDemo = false;
+    try {
+      const r = await resolveAndLoad(q);
+      symbol = r.symbol; bars = r.bars;
+    } catch (e) {
+      log("실데이터 수신 실패: " + e.message, "warn");
+      symbol = (q || "DEMO").toUpperCase().slice(0, 12);
+      bars = demoBars(symbol);
+      isDemo = true;
+      log("⚠ 데모(합성) 데이터로 실행합니다 — 실제 시세가 아닙니다. 데이터 프록시가 막혔을 때의 시연용입니다.", "warn");
+    }
+    CURRENT_SYMBOL = symbol;
+    $("pillData").innerHTML = `data <b>${symbol}</b> · ${bars.length}봉${isDemo ? " · DEMO" : ""}`;
+    $("pillData").className = "pill " + (isDemo ? "warn" : "");
+    const lastBar = bars[bars.length - 1];
+    $("baseDate").value = lastBar.date.toLocaleDateString("ko-KR");
+
+    // 2) target date -> horizon
+    const tDate = new Date(targetStr + "T00:00:00");
+    const h = tradingDays(lastBar.date, tDate);
+    if (h <= 0) throw new Error("목표일이 기준일(" + lastBar.date.toLocaleDateString("ko-KR") + ")보다 이릅니다.");
+    if (h > 260) throw new Error("목표일이 너무 멉니다 (영업일 " + h + "일). 1년 이내로 선택하세요.");
+    log(`목표일 ${tDate.toLocaleDateString("ko-KR")} · 예측 구간 <b>${h}영업일</b> (주말 제외, 공휴일 미반영)`);
+
+    // 3) market proxy (시장 동조)
+    let mkt = null;
+    if (S.mktW > 0.01) {
+      log("시장 지수(S&P500/코스피) 수집…", "mut");
+      mkt = await fetchMarketProxy();
+      if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
+    }
+
+    // 4) auto tune
+    if (auto) {
+      const { settings, stats, reasons } = autoTuneAll(bars, mkt ? mkt.bars : null);
+      Object.keys(settings).forEach((k) => { if (k in S) S[k] = settings[k]; });
+      syncSlidersToUI(); saveSettings();
+      log("<b>자동 조정 완료</b>", "ok");
+      reasons.forEach((r) => log("· " + r));
+      log(`· 연변동성 ${(stats.annVol * 100).toFixed(1)}% · RSI ${stats.rsi.toFixed(1)} · 지수상관 ${stats.mktCorr.toFixed(2)}`, "mut");
+    }
+
+    const cfg = cfgFromSettings();
+    if (tf.getBackend() !== "webgl") {
+      const capped = Math.min(cfg.epochs, 15);
+      log(`GPU(WebGL) 백엔드가 없어 에폭을 ${cfg.epochs}→${capped}로 줄입니다 (CPU 학습은 느립니다).`, "warn");
+      cfg.epochs = capped;
+    }
+    $("progBar").style.width = "8%";
+
+    // 5) features + scaler
+    const { M, ret } = buildMatrix(bars);
+    ret._closes = bars.map((b) => b.c);
+    const W = Math.min(bars.length, Math.round(cfg.years * 252), 760);
+    const startIdx = Math.max(60, bars.length - W);
+    const tFrom = startIdx + cfg.seqLen;
+    const tTo = bars.length - 2;
+    if (tTo - tFrom < 60) throw new Error("학습 구간이 부족합니다. 데이터 기간을 늘리세요.");
+    const valCount = Math.max(8, Math.round((tTo - tFrom + 1) * cfg.valSplit));
+    const sc = fitScaler(M, startIdx, tTo + 1 - valCount);
+    const Ms = applyScaler(M, sc);
+    log(`피처 ${M[0].length}개 × 시퀀스 ${cfg.seqLen} · 학습 구간 ${new Date(bars[startIdx].date).toLocaleDateString("ko-KR")} ~`);
+
+    // 6) train
+    const { model, metrics } = await trainModel(Ms, ret, cfg.seqLen, tFrom, tTo, cfg, (ep, tot, loss, vloss) => {
+      const p = 8 + (ep / tot) * 84;
+      $("progBar").style.width = p.toFixed(1) + "%";
+      if (ep % Math.max(1, Math.round(tot / 8)) === 0 || ep === tot)
+        $("runHint").textContent = `에폭 ${ep}/${tot} · loss ${loss.toFixed(5)} · val ${vloss.toFixed(5)}`;
+    });
+    log(`학습 완료 · ${metrics.epochsRun}에폭 · ${metrics.secs.toFixed(1)}초 · 파라미터 ${metrics.nParams.toLocaleString()}`, "ok");
+    $("progBar").style.width = "94%";
+
+    // 7) forecast
+    const mktDaily = mkt && mkt.bars.length > 21
+      ? Math.log(mkt.bars[mkt.bars.length - 1].c / mkt.bars[mkt.bars.length - 21].c) / 20 : 0;
+    const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
+    const fc = forecastPath(model, bars, sc, cfg, h, metrics.retStd, {
+      fundScore: fundScoreFromWeights(), mktDaily, avgVol,
+    });
+    model.dispose();
+
+    // 8) chart data
+    const histN = Math.min(180, bars.length);
+    const histBars = bars.slice(-histN);
+    const closes = bars.map((b) => b.c);
+    const ma20 = [];
+    for (let i = 0; i < bars.length; i++) ma20.push(smaAt(closes, i, 20));
+    chartState.data = {
+      symbol, name: CURRENT_NAME,
+      hist: { dates: histBars.map((b) => b.date), closes: histBars.map((b) => b.c), ma20: ma20.slice(-histN) },
+      fc, targetDate: tDate, lastPrice: lastBar.c, metrics, cfg,
+    };
+    drawChart();
+
+    // 9) metrics UI
+    const lastPrice = lastBar.c;
+    const predPrice = fc.path[fc.path.length - 1];
+    const chg = predPrice / lastPrice - 1;
+    $("mLast").textContent = fmtPrice(lastPrice);
+    $("mLastD").textContent = lastBar.date.toLocaleDateString("ko-KR") + " 종가";
+    $("mPred").textContent = fmtPrice(predPrice);
+    $("mPredD").textContent = tDate.toLocaleDateString("ko-KR") + ` · ${h}영업일 후`;
+    $("mChg").textContent = fmtPct(chg);
+    $("mChg").className = "v " + (chg > 0.001 ? "up" : chg < -0.001 ? "down" : "flat");
+    $("mChgD").textContent = (predPrice - lastPrice >= 0 ? "+" : "") + fmtPrice(predPrice - lastPrice);
+    $("mBand").textContent = `${fmtPrice(fc.lo[fc.lo.length - 1])} ~ ${fmtPrice(fc.hi[fc.hi.length - 1])}`;
+    $("mBandD").textContent = `z=${cfg.zBand} · 불확실성 ×${cfg.uncert}`;
+    $("chartTitle").textContent = `${CURRENT_NAME || ""} ${symbol}`.trim();
+    $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()} · LSTM`;
+
+    const rows = [
+      ["학습 샘플", metrics.trainCount.toLocaleString()],
+      ["검증 샘플", metrics.valCount.toLocaleString()],
+      ["검증 MAPE (1일)", (metrics.mape * 100).toFixed(2) + "%"],
+      ["기준선 MAPE (직전값)", (metrics.baselineMape * 100).toFixed(2) + "%"],
+      ["기준선 대비 개선", (metrics.baselineMape > 0 ? ((1 - metrics.mape / metrics.baselineMape) * 100).toFixed(1) : "0") + "%"],
+      ["방향 적중률", (metrics.dirAcc * 100).toFixed(1) + "%"],
+      ["최종 손실 (val MSE)", metrics.valLoss.toFixed(6)],
+      ["에폭 / 시간", `${metrics.epochsRun} / ${metrics.secs.toFixed(1)}s`],
+      ["파라미터 수", metrics.nParams.toLocaleString()],
+    ];
+    $("diagTable").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+
+    const dirTxt = (metrics.dirAcc * 100).toFixed(1) + "%";
+    if (metrics.dirAcc > 0.6) log(`⚠ 방향 적중률 ${dirTxt} — 검증 구간이 짧으면 우연히 높게 나올 수 있습니다.`, "warn");
+    log(`예측 완료 · ${fmtPrice(lastPrice)} → <b>${fmtPrice(predPrice)}</b> (${fmtPct(chg)})`, "ok");
+    log(`검증 MAPE ${(metrics.mape * 100).toFixed(2)}% · 방향 ${dirTxt}`, "mut");
+    $("logTag").textContent = "done";
+    $("progBar").style.width = "100%";
+    $("runHint").textContent = `완료 · ${metrics.secs.toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
+  } catch (err) {
+    console.error(err);
+    log("오류: " + (err && err.message ? err.message : String(err)), "err");
+    $("runHint").textContent = "실패: " + (err && err.message ? err.message : "알 수 없는 오류");
+    $("logTag").textContent = "error";
+    $("progBar").style.width = "0%";
+  } finally {
+    RUNNING = false;
+    $("btnRun").disabled = false;
+    $("btnRun").textContent = "예측 실행";
+  }
+}
+
+/* =====================================================================
+   UI WIRING
+   ===================================================================== */
+function applyAutoUI() {
+  const on = $("autoTune").checked;
+  setSlidersDisabled(on);
+  $("pillAuto").innerHTML = `자동 조정 <b>${on ? "ON" : "OFF"}</b>`;
+  $("pillAuto").className = "pill " + (on ? "ok" : "");
+  $("tagTrain").textContent = on ? "AI 자동" : "수동";
+  $("tagPred").textContent = on ? "AI 자동" : "수동";
+  $("tagFund").textContent = on ? "AI 자동 배분" : "수동 입력";
+}
+
+async function doSearch() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  $("chips").innerHTML = "";
+  try {
+    if (looksKoreanCode(q)) {
+      $("symHint").textContent = `한국 코드 ${q} → ${q}.KS / ${q}.KQ 시도`;
+      return;
+    }
+    const res = await searchSymbols(q);
+    $("chips").innerHTML = "";
+    res.slice(0, 6).forEach((r) => {
+      const b = document.createElement("button");
+      b.className = "chip";
+      b.textContent = `${r.symbol} · ${r.name.slice(0, 22)}`;
+      b.onclick = () => { $("q").value = r.symbol; CURRENT_NAME = r.name; $("symHint").textContent = r.name + " · " + r.exchange; runPrediction(); };
+      $("chips").appendChild(b);
+    });
+    $("symHint").textContent = `${res.length}개 후보 · 하나를 누르면 바로 예측합니다.`;
+  } catch (e) {
+    $("symHint").textContent = "검색 실패: " + e.message;
+  }
+}
+
+async function loadFundamentals() {
+  const key = $("avKey").value.trim();
+  const sym = (CURRENT_SYMBOL || $("q").value.trim() || "").split(".")[0];
+  if (!key) { log("Alpha Vantage API 키를 입력하세요. (alphavantage.co에서 무료 발급)", "warn"); return; }
+  if (!sym) { log("먼저 종목을 지정하세요.", "warn"); return; }
+  localStorage.setItem("sf_avkey", key);
+  $("tagFund").textContent = "수집 중…";
+  try {
+    const f = await fetchFundamentalsAV(sym, key);
+    let n = 0;
+    Object.keys(f).forEach((k) => { if (f[k] !== null && Number.isFinite(f[k]) && k in S) { S[k] = +f[k].toFixed(2); n++; } });
+    syncSlidersToUI(); saveSettings();
+    log(`실데이터 재무제표 ${n}개 항목 반영 (${sym})`, "ok");
+    $("tagFund").textContent = "실데이터";
+  } catch (e) {
+    log("재무 데이터 실패: " + e.message, "err");
+    $("tagFund").textContent = "수동 입력";
+  }
+}
+
+function init() {
+  loadSettings();
+  renderSliders("trainingSliders", TRAIN_SLIDERS);
+  renderSliders("predictSliders", PRED_SLIDERS);
+  renderSliders("fundSliders", FUND_SLIDERS);
+  renderFundInputs();
+
+  const d = new Date(); d.setDate(d.getDate() + 30);
+  $("targetDate").value = d.toISOString().slice(0, 10);
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  $("targetDate").min = tomorrow.toISOString().slice(0, 10);
+
+  $("autoTune").checked = true;
+  applyAutoUI();
+  $("autoTune").addEventListener("change", () => {
+    applyAutoUI();
+    if ($("autoTune").checked && CURRENT_SYMBOL) runPrediction();
+  });
+
+  $("btnSearch").addEventListener("click", doSearch);
+  $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") runPrediction(); });
+  $("btnRun").addEventListener("click", runPrediction);
+  $("btnFund").addEventListener("click", loadFundamentals);
+  try { $("avKey").value = localStorage.getItem("sf_avkey") || ""; } catch (e) {}
+
+  tf.ready().then(() => {
+    $("pillBackend").innerHTML = `backend <b>${tf.getBackend()}</b>`;
+    log(`TensorFlow.js ${tf.version.tfjs} · backend ${tf.getBackend()}`, "ok");
+  });
+
+  $("footBuild").textContent = "build " + new Date().toISOString().slice(0, 10);
+  const p = new URLSearchParams(location.search);
+  if (p.get("fast") === "1") { S.epochs = 4; S.units = 16; S.seqLen = 20; syncSlidersToUI(); $("autoTune").checked = false; applyAutoUI(); }
+  $("q").value = p.get("ticker") || "005930";
+  setTimeout(() => runPrediction(), 600);
+}
+document.addEventListener("DOMContentLoaded", init);
+</script>
+</body>
+</html>
