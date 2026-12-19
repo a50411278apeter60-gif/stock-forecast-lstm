@@ -1,2 +1,21 @@
-# stock-forecast-lstm
-Keras-style LSTM stock forecaster in a single HTML file (TensorFlow.js). Pick a ticker and a target date, get a forecast graph.
+# Stock Forecaster · TF.js LSTM
+
+단일 HTML 파일로 동작하는 주가 예측 대시보드입니다. Keras 계열 **LSTM**을 브라우저에서
+TensorFlow.js로 직접 학습시킵니다.
+
+## 사용법
+1. 종목명 또는 티커 입력 (예: `삼성전자`, `005930`, `AAPL`, `TSLA`)
+2. 예측할 날짜 선택
+3. **자동 조정 모드** 토글을 켜면 회사 데이터에 맞춰 하이퍼파라미터가 자동 설정됩니다
+4. `예측 실행` → 학습 후 예측 그래프 표시
+
+## 구성
+- LSTM(Keras 계열) 1~3층 + Dense, tf.js WebGL/CPU 백엔드
+- 입력 피처 16개: 수익률, 이동평균 괴리, MACD, RSI, 볼린저 %B, ATR, 거래량 z-score, 모멘텀, 낙폭 + 재무 4종
+- 예측 블렌딩: 모델 신호 + 평균회귀 + 모멘텀 + 거래량 + 재무 + 시장동조 (슬라이더로 세밀 조정)
+- 재무제표: 직접 입력 또는 Alpha Vantage 키로 실데이터 자동 수집
+- 검증 지표: MAPE, 방향 적중률, 직전값 기준선 대비 개선율
+
+## 한계
+주가는 확률적입니다. 어떤 모델도 "거의 완벽한" 정확도를 보장하지 못하며,
+그렇게 보이는 결과는 대부분 과적합이나 미래정보 누출입니다. 투자 판단 근거로 쓰지 마세요.
