@@ -653,27 +653,19 @@ function demoBars(symbol, n = 1250) {
 }
 
 /* 실제 재무제표 — Yahoo Finance fundamentals-timeseries (API 키 불필요) */
-async function fetchFundamentalsKeyless(symbol, lastClose) {
-  const ckey = "sf_fund_v1_" + symbol;
-  const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
-  if (hit && hit.values) {
-    const v = Object.assign({}, hit.values);
-    const r = hit.raw || {};
-    if (r.sh && lastClose && r.ni) v.fPer = clamp((r.sh * lastClose) / r.ni, 1, 200);
-    if (r.sh && lastClose && r.eq) v.fPbr = clamp((r.sh * lastClose) / r.eq, 0.1, 30);
-    if (r.sh && lastClose && r.div) v.fDiv = clamp((Math.abs(r.div) / (r.sh * lastClose)) * 100, 0, 20);
-    return { values: v, via: (hit.via || "") + "·캐시", asOf: hit.asOf, count: Object.keys(v).length };
-  }
-  const types = [
-    "annualTotalRevenue", "annualOperatingRevenue", "annualNetIncome", "annualNetIncomeCommonStockholders",
-    "annualOperatingIncome", "annualStockholdersEquity", "annualTotalLiabilitiesNetMinorityInterest",
-    "annualBasicEPS", "annualDilutedEPS", "annualShareIssued", "annualOrdinarySharesNumber",
-    "annualCashDividendsPaid", "annualGrossProfit",
-  ].join(",");
-  const p2 = Math.floor(Date.now() / 1000), p1 = p2 - 7 * 365 * 86400;
-  const url = `${YAHOO}/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}` +
-    `?symbol=${encodeURIComponent(symbol)}&type=${types}&period1=${p1}&period2=${p2}`;
-  const { json, via } = await fetchJSONviaProxy(url);
+const FUND_TYPES_FULL = [
+  "annualTotalRevenue", "annualOperatingRevenue", "annualNetIncome", "annualNetIncomeCommonStockholders",
+  "annualOperatingIncome", "annualStockholdersEquity", "annualTotalLiabilitiesNetMinorityInterest",
+  "annualBasicEPS", "annualDilutedEPS", "annualShareIssued", "annualOrdinarySharesNumber",
+  "annualCashDividendsPaid", "annualGrossProfit",
+].join(",");
+const FUND_TYPES_MIN = [
+  "annualTotalRevenue", "annualNetIncome", "annualStockholdersEquity", "annualDilutedEPS",
+  "annualOperatingIncome", "annualTotalLiabilitiesNetMinorityInterest", "annualShareIssued",
+  "annualCashDividendsPaid",
+].join(",");
+
+function parseFundamentals(json, lastClose) {
   const res = json?.timeseries?.result || [];
   const series = (names) => {
     for (const nm of names) {
@@ -710,12 +702,87 @@ async function fetchFundamentalsKeyless(symbol, lastClose) {
   if (mc && last(div)) out.fDiv = clamp((Math.abs(last(div)) / mc) * 100, 0, 20);
 
   Object.keys(out).forEach((k) => { if (!Number.isFinite(out[k])) delete out[k]; });
-  const pack = {
-    values: out, via, asOf: eq.length ? eq[eq.length - 1].date : null, count: Object.keys(out).length,
+  return {
+    values: out,
+    asOf: eq.length ? eq[eq.length - 1].date : null,
+    count: Object.keys(out).length,
     raw: { sh: last(shares), ni: last(ni), eq: last(eq), div: last(div) },
   };
-  cacheSet(ckey, pack);
-  return pack;
+}
+
+/* 가격 기반 비율(PER·PBR·배당)은 마지막 종가로 매번 다시 계산 */
+function applyPriceRatios(values, raw, lastClose) {
+  const v = Object.assign({}, values || {});
+  const r = raw || {};
+  if (r.sh && lastClose && r.ni) v.fPer = clamp((r.sh * lastClose) / r.ni, 1, 200);
+  if (r.sh && lastClose && r.eq) v.fPbr = clamp((r.sh * lastClose) / r.eq, 0.1, 30);
+  if (r.sh && lastClose && r.div) v.fDiv = clamp((Math.abs(r.div) / (r.sh * lastClose)) * 100, 0, 20);
+  return v;
+}
+
+/* 마지막으로 성공한 재무제표는 만료 없이 보관 → 수집이 실패해도 빈칸이 생기지 않음 */
+const FUND_LAST_PREFIX = "sf_fund_last_v1_";
+function persistFundamentals(symbol, pack) {
+  try {
+    localStorage.setItem(FUND_LAST_PREFIX + symbol, JSON.stringify({
+      values: pack.values, raw: pack.raw, asOf: pack.asOf, via: pack.via, ts: Date.now(),
+    }));
+  } catch (e) {}
+}
+function readPersistedFundamentals(symbol) {
+  try {
+    const raw = localStorage.getItem(FUND_LAST_PREFIX + symbol);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    return o && o.values && Object.keys(o.values).length ? o : null;
+  } catch (e) { return null; }
+}
+
+async function fetchFundamentalsKeyless(symbol, lastClose) {
+  const ckey = "sf_fund_v1_" + symbol;
+  const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
+  if (hit && hit.values) {
+    const v = applyPriceRatios(hit.values, hit.raw, lastClose);
+    return { values: v, via: (hit.via || "") + "·캐시", asOf: hit.asOf, count: Object.keys(v).length };
+  }
+
+  const p2 = Math.floor(Date.now() / 1000), p1 = p2 - 7 * 365 * 86400;
+  const mk = (host, types) => `${host}/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}` +
+    `?symbol=${encodeURIComponent(symbol)}&type=${types}&period1=${p1}&period2=${p2}`;
+  const targets = [
+    mk("https://query1.finance.yahoo.com", FUND_TYPES_FULL),
+    mk("https://query2.finance.yahoo.com", FUND_TYPES_FULL),
+    mk("https://query1.finance.yahoo.com", FUND_TYPES_MIN),
+  ];
+  const attempt = (async () => {
+    let lastErr = null;
+    for (let round = 0; round < targets.length; round++) {
+      if (round) await new Promise((r) => setTimeout(r, 500));
+      try {
+        const { json, via } = await fetchJSONviaProxy(targets[round]);
+        const parsed = parseFundamentals(json, lastClose);
+        if (!parsed.count) throw new Error("항목 없음");
+        const pack = { values: parsed.values, raw: parsed.raw, via, asOf: parsed.asOf, count: parsed.count };
+        cacheSet(ckey, pack);
+        persistFundamentals(symbol, pack);
+        return pack;
+      } catch (e) { lastErr = e; }
+    }
+    throw new Error(lastErr && lastErr.message ? lastErr.message : "재무제표 수집 실패");
+  })();
+
+  const saved = readPersistedFundamentals(symbol);
+  if (!saved) return attempt;   // 저장값이 없으면 끝까지 시도
+
+  // 저장값이 있으면 4.5초만 기다리고 바로 보여준 뒤, 최신값은 백그라운드에서 갱신
+  const attemptSafe = attempt.catch(() => null);
+  const fresh = await Promise.race([attemptSafe, new Promise((r) => setTimeout(() => r(null), 4500))]);
+  if (fresh) return fresh;
+  const v = applyPriceRatios(saved.values, saved.raw, lastClose);
+  return {
+    values: v, via: "저장값", asOf: saved.asOf, count: Object.keys(v).length,
+    stale: true, savedAt: saved.ts,
+  };
 }
 
 /* 시장 대비 베타 (가격 데이터에서 계산, 키 불필요) */
@@ -1644,8 +1711,13 @@ async function runPrediction() {
     if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
     if (fundRes.status === "fulfilled" && fundRes.value && fundRes.value.count) {
       applyFundValues(fundRes.value.values);
-      log(`실제 재무제표 ${fundRes.value.count}개 항목 반영 · 기준 ${fundRes.value.asOf} · via ${fundRes.value.via}`, "ok");
-      $("tagFund").textContent = "실데이터";
+      if (fundRes.value.stale) {
+        log(`재무제표는 마지막 저장값 사용 (기준 ${fundRes.value.asOf}) · 최신값은 백그라운드에서 갱신 중`, "warn");
+        $("tagFund").textContent = "저장값";
+      } else {
+        log(`실제 재무제표 ${fundRes.value.count}개 항목 반영 · 기준 ${fundRes.value.asOf} · via ${fundRes.value.via}`, "ok");
+        $("tagFund").textContent = "실데이터";
+      }
     } else if (wantFund) {
       const msg = fundRes.status === "rejected" ? fundRes.reason.message : "항목 없음";
       log(`재무제표 자동 수집 실패(${msg}) — 입력값을 사용합니다.`, "warn");
@@ -1858,7 +1930,7 @@ async function warmSymbol(q) {
     const mktV = pick(settled[0]), fundV = pick(settled[1]), auxV = pick(settled[2]);
     if (fundV && fundV.count && $("autoTune").checked) {
       applyFundValues(fundV.values);
-      $("tagFund").textContent = "실데이터";
+      $("tagFund").textContent = fundV.stale ? "저장값" : "실데이터";
     }
     updateAreaGrid(auxV, mktV, { status: fundV && fundV.count ? "fulfilled" : "rejected", value: fundV }, r.symbol);
     log(`데이터 준비 완료 · 예측 실행을 누르면 바로 학습합니다`, "ok");
@@ -1939,11 +2011,13 @@ async function loadFundamentals() {
     const f = await fetchFundamentalsKeyless(sym, lastClose);
     if (!f.count) throw new Error("재무 항목을 찾지 못했습니다");
     const n = applyFundValues(f.values);
-    log(`실제 재무제표 ${n}개 항목 반영 (${sym}) · 기준 ${f.asOf} · via ${f.via}`, "ok");
-    $("tagFund").textContent = "실데이터";
+    log(f.stale
+      ? `마지막 저장값 ${n}개 항목 사용 (기준 ${f.asOf}) · 최신값은 백그라운드에서 갱신 중`
+      : `실제 재무제표 ${n}개 항목 반영 (${sym}) · 기준 ${f.asOf} · via ${f.via}`, f.stale ? "warn" : "ok");
+    $("tagFund").textContent = f.stale ? "저장값" : "실데이터";
     $("fundHint").dataset.auto = "1";
   } catch (e) {
-    log("재무 데이터 실패: " + e.message + " — 직접 입력값을 사용합니다.", "warn");
+    log("재무 데이터 실패: " + e.message + " · 저장된 값도 없어 직접 입력값을 사용합니다.", "warn");
     $("tagFund").textContent = "수동 입력";
   } finally {
     $("btnFund").disabled = false;
