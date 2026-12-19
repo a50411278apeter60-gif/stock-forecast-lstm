@@ -488,24 +488,62 @@ const PROXIES = [
   { name: "direct", build: (u) => u, unwrap: (t) => t },
 ];
 
-async function fetchText(url, ms = 14000) {
+async function fetchText(url, ms = 8000, extSignal) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
+  const onAbort = () => ctl.abort();
+  if (extSignal) { if (extSignal.aborted) ctl.abort(); else extSignal.addEventListener("abort", onAbort, { once: true }); }
   try {
     const res = await fetch(url, { signal: ctl.signal, headers: { Accept: "application/json,text/plain,*/*" } });
     if (!res.ok) throw new Error("HTTP " + res.status);
     return await res.text();
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (extSignal) extSignal.removeEventListener("abort", onAbort);
+  }
+}
+
+/* 프록시 경쟁(hedged request): 가장 빠른 프록시 결과를 즉시 사용 */
+const PROXY_PREF_KEY = "sf_proxy_v1";
+function proxyOrder() {
+  let pref = "";
+  try { pref = localStorage.getItem(PROXY_PREF_KEY) || ""; } catch (e) {}
+  const arr = PROXIES.slice();
+  if (pref) { const i = arr.findIndex((x) => x.name === pref); if (i > 0) arr.unshift(arr.splice(i, 1)[0]); }
+  return arr;
+}
+function rememberProxy(name) { try { localStorage.setItem(PROXY_PREF_KEY, name); } catch (e) {} }
+
+async function tryProxy(p, target, signal) {
+  const txt = await fetchText(p.build(target), p.name === "jina" ? 11000 : 7500, signal);
+  const body = p.unwrap(txt);
+  if (!body || body.trim().startsWith("<")) throw new Error("non-JSON");
+  const json = JSON.parse(body);
+  if (json && json.chart && json.chart.error) throw new Error("api error");
+  if (json && json.finance && json.finance.error) throw new Error("api error");
+  return { json, via: p.name };
+}
+
+function withTimeout(promise, ms, fallback = null) {
+  return Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]);
 }
 async function fetchJSONviaProxy(target) {
+  const order = proxyOrder();
+  const racers = order.filter((p) => p.name !== "direct").slice(0, 3);
+  const ctl = new AbortController();
+  try {
+    const out = await Promise.any(racers.map((p) => tryProxy(p, target, ctl.signal)));
+    ctl.abort();
+    rememberProxy(out.via);
+    return out;
+  } catch (e) { ctl.abort(); }
   let lastErr = null;
-  for (const p of PROXIES) {
+  for (const p of order) {
+    if (racers.includes(p)) continue;
     try {
-      const txt = await fetchText(p.build(target), p.name === "jina" ? 25000 : 14000);
-      const body = p.unwrap(txt);
-      if (!body || body.trim().startsWith("<")) throw new Error("non-JSON response");
-      const json = JSON.parse(body);
-      return { json, via: p.name };
+      const out = await tryProxy(p, target, null);
+      rememberProxy(out.via);
+      return out;
     } catch (e) { lastErr = e; }
   }
   throw new Error("데이터 요청 실패 (" + (lastErr ? lastErr.message : "unknown") + ")");
@@ -843,10 +881,11 @@ async function fetchAuxSeries(symbol, sector) {
   const map = { vix: "^VIX", tnx: "^TNX", fx: fxSymbol(symbol), oil: "CL=F", ixic: "^IXIC" };
   const etf = SECTOR_ETF[String(sector || "").toLowerCase()] || null;
   const keys = Object.keys(map);
-  const jobs = keys.map(async (k) => {
-    try { return [k, await fetchHistory(map[k], 2)]; } catch (e) { return [k, null]; }
-  });
-  if (etf) jobs.push((async () => { try { return ["sector", await fetchHistory(etf, 2)]; } catch (e) { return ["sector", null]; } })());
+  const one = (k, sym) => (async () => {
+    try { return [k, await withTimeout(fetchHistory(sym, 2), 10000, null)]; } catch (e) { return [k, null]; }
+  })();
+  const jobs = keys.map((k) => one(k, map[k]));
+  if (etf) jobs.push(one("sector", etf));
   const out = { etf };
   (await Promise.all(jobs)).forEach(([k, v]) => { out[k] = v; });
   return out;
@@ -1574,12 +1613,14 @@ async function runPrediction() {
     // 3) 시장 지수 + 재무제표 + 12개 영역 보조 데이터 (모두 키 불필요, 병렬 수집)
     const wantFund = auto || $("fundHint").dataset.auto === "1";
     log("시장 지수 · 재무제표 · 거시/글로벌 데이터 수집…", "mut");
+    const tData = Date.now();
     const [mktRes, fundRes, auxRes] = await Promise.allSettled([
-      S.mktW > 0.01 ? fetchMarketProxy(symbol) : Promise.resolve(null),
-      wantFund ? fetchFundamentalsKeyless(symbol, lastBar.c) : Promise.resolve(null),
-      fetchAuxSeries(symbol, CURRENT_SECTOR),
+      S.mktW > 0.01 ? withTimeout(fetchMarketProxy(symbol), 11000, null) : Promise.resolve(null),
+      wantFund ? withTimeout(fetchFundamentalsKeyless(symbol, lastBar.c), 12000, null) : Promise.resolve(null),
+      withTimeout(fetchAuxSeries(symbol, CURRENT_SECTOR), 12000, null),
     ]);
     const mkt = mktRes.status === "fulfilled" ? mktRes.value : null;
+    log(`데이터 수집 ${((Date.now() - tData) / 1000).toFixed(1)}초`, "mut");
     if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
     if (fundRes.status === "fulfilled" && fundRes.value && fundRes.value.count) {
       applyFundValues(fundRes.value.values);
