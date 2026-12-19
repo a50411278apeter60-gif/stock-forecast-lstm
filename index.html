@@ -1795,16 +1795,18 @@ function drawChart() {
   const total = nH + nF;
   let lo = Infinity, hi = -Infinity;
   hist.closes.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
-  fc.lo.forEach((v) => { lo = Math.min(lo, v); });
-  fc.hi.forEach((v) => { hi = Math.max(hi, v); });
+  // 축 범위는 '선'에 맞춘다. 신뢰구간(장기에서 매우 넓어짐)까지 넣으면 예측선이 납작한 직선처럼 보인다.
+  fc.path.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
   const scen = (fc.scenario && fc.scenario.length === nF) ? fc.scenario : null;
   if (scen) scen.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
+  (fc.scenarioAlt || []).forEach((alt) => { if (alt && alt.length === nF) alt.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) { hi = lo + 1; }
   const padY = (hi - lo) * 0.12;
   lo -= padY; hi += padY;
   if (lo < 0) lo = 0;                       // 주가 축이 음수로 내려가지 않게
   const x = (i) => padL + (total <= 1 ? 0 : (i / (total - 1)) * plotW);
   const y = (v) => padT + plotH - ((v - lo) / (hi - lo)) * plotH;
+  const yClip = (v) => Math.max(padT - 4, Math.min(padT + plotH + 4, y(v)));   // 신뢰구간은 영역 밖으로 잘라 그림
 
   // grid + y labels
   g.font = "11px ui-monospace, monospace";
@@ -2662,6 +2664,7 @@ function init() {
   const p = new URLSearchParams(location.search);
   if (p.get("fast") === "1") { S.epochs = 4; S.units = 16; S.seqLen = 20; syncSlidersToUI(); $("autoTune").checked = false; applyAutoUI(); }
   $("q").value = p.get("ticker") || "005930";
+  if (p.get("target")) { try { $("targetDate").value = p.get("target"); } catch (e) {} }
   try {
     const mx = new Date(); mx.setFullYear(mx.getFullYear() + 5);
     $("targetDate").max = mx.toISOString().slice(0, 10);
