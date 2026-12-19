@@ -167,7 +167,7 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
       <span class="pill" id="pillBackend">backend <b>—</b></span>
       <span class="pill" id="pillData">data <b>—</b></span>
       <span class="pill" id="pillAuto">자동 조정 <b>OFF</b></span>
-      <a class="pill" href="https://github.com" target="_blank" rel="noopener">GitHub Pages</a>
+      <a class="pill" href="https://github.com/a50411278apeter60-gif/stock-forecast-lstm" target="_blank" rel="noopener">GitHub 저장소</a>
     </div>
   </header>
 
@@ -338,12 +338,12 @@ function fmtPct(v, digits = 2) {
    SLIDER CONFIG  (사람이 아주 세밀하게 조정하는 모든 손잡이)
    ===================================================================== */
 const TRAIN_SLIDERS = [
-  { id: "seqLen",  name: "시퀀스 길이 (lookback)", min: 10, max: 120, step: 1,   def: 24,  fmt: v => v + "일" },
-  { id: "units",   name: "LSTM 유닛 수",            min: 8,  max: 128, step: 4,   def: 32,  fmt: v => v },
+  { id: "seqLen",  name: "시퀀스 길이 (lookback)", min: 10, max: 120, step: 1,   def: 20,  fmt: v => v + "일" },
+  { id: "units",   name: "LSTM 유닛 수",            min: 8,  max: 128, step: 4,   def: 28,  fmt: v => v },
   { id: "layers",  name: "LSTM 레이어 수",          min: 1,  max: 3,   step: 1,   def: 1,   fmt: v => v + "층" },
   { id: "dropout", name: "드롭아웃",                min: 0,  max: 0.6, step: 0.01,def: 0.15,fmt: v => v.toFixed(2) },
   { id: "lrExp",   name: "학습률 (log10)",          min: -4, max: -2,  step: 0.05,def: -2.6,fmt: v => Math.pow(10, v).toFixed(4) },
-  { id: "epochs",  name: "에폭",                    min: 10, max: 300, step: 5,   def: 40,  fmt: v => v },
+  { id: "epochs",  name: "에폭",                    min: 10, max: 300, step: 5,   def: 30,  fmt: v => v },
   { id: "batch",   name: "배치 크기",               min: 8,  max: 128, step: 8,   def: 32,  fmt: v => v },
   { id: "years",   name: "학습 데이터 기간",        min: 1,  max: 10,  step: 0.5, def: 5,   fmt: v => v + "년" },
   { id: "valSplit",name: "검증 비율",               min: 0.05,max: 0.3,step: 0.01,def: 0.15,fmt: v => (v * 100).toFixed(0) + "%" },
@@ -1256,8 +1256,10 @@ async function runPrediction() {
     const cfg = cfgFromSettings();
     if (tf.getBackend() !== "webgl") {
       const capped = Math.min(cfg.epochs, 15);
-      log(`GPU(WebGL) 백엔드가 없어 에폭을 ${cfg.epochs}→${capped}로 줄입니다 (CPU 학습은 느립니다).`, "warn");
-      cfg.epochs = capped;
+      if (capped < cfg.epochs) {
+        log(`GPU(WebGL) 백엔드가 없어 에폭을 ${cfg.epochs}→${capped}로 줄입니다 (CPU 학습은 느립니다).`, "warn");
+        cfg.epochs = capped;
+      }
     }
     $("progBar").style.width = "8%";
 
