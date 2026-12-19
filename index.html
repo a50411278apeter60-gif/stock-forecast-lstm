@@ -1680,6 +1680,7 @@ function drawChart() {
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) { hi = lo + 1; }
   const padY = (hi - lo) * 0.12;
   lo -= padY; hi += padY;
+  if (lo < 0) lo = 0;                       // 주가 축이 음수로 내려가지 않게
   const x = (i) => padL + (total <= 1 ? 0 : (i / (total - 1)) * plotW);
   const y = (v) => padT + plotH - ((v - lo) / (hi - lo)) * plotH;
 
