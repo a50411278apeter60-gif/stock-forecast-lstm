@@ -244,7 +244,7 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
         <div class="group">
           <div class="gname">실데이터 수집 · API 키 불필요</div>
           <button class="btn wide" id="btnFund" style="width:100%;margin-bottom:8px">재무제표 자동 수집</button>
-          <div class="hint" id="fundHint">Yahoo Finance 연간 재무제표(매출·이익·영업이익률·부채비율·자기자본·EPS·배당)를 키 없이 가져옵니다. 자동 조정 모드가 켜져 있으면 종목을 불러올 때 자동으로도 채워집니다.</div>
+          <div class="hint" id="fundHint">네이버 금융 연간 재무제표(매출·영업이익률·순이익·ROE·부채비율·EPS·BPS·배당)와 Yahoo Finance를 함께 불러와 빈 항목을 서로 채웁니다. 키가 필요 없고, 자동 조정 모드가 켜져 있으면 종목을 불러올 때 자동으로도 채워집니다.</div>
         </div>
       </div>
 
@@ -724,7 +724,7 @@ function applyPriceRatios(values, raw, lastClose) {
 }
 
 /* 마지막으로 성공한 재무제표는 만료 없이 보관 → 수집이 실패해도 빈칸이 생기지 않음 */
-const FUND_LAST_PREFIX = "sf_fund_last_v1_";
+const FUND_LAST_PREFIX = "sf_fund_last_v2_";
 function persistFundamentals(symbol, pack) {
   try {
     localStorage.setItem(FUND_LAST_PREFIX + symbol, JSON.stringify({
@@ -873,7 +873,7 @@ function mergeFundamentals(list, primaryFirst, lastClose) {
 }
 
 async function fetchFundamentalsKeyless(symbol, lastClose, exchange) {
-  const ckey = "sf_fund_v1_" + symbol;
+  const ckey = "sf_fund_v2_" + symbol;
   const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
   if (hit && hit.values) {
     const v = applyPriceRatios(hit.values, hit.raw, lastClose);
