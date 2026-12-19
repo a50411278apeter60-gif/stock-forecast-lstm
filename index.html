@@ -227,12 +227,9 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
           <div id="fundSliders"></div>
         </div>
         <div class="group">
-          <div class="gname">실데이터 수집 (선택)</div>
-          <div class="inline">
-            <input id="avKey" type="text" placeholder="Alpha Vantage API 키 (무료)" autocomplete="off" />
-            <button class="btn" id="btnFund">불러오기</button>
-          </div>
-          <div class="hint">키를 넣으면 실제 재무제표(매출·이익·마진·PER·PBR·ROE·베타·배당)를 자동 수집합니다. 키가 없으면 가격·거래량 통계로 추정하고, 아래 값을 직접 고칠 수 있습니다.</div>
+          <div class="gname">실데이터 수집 · API 키 불필요</div>
+          <button class="btn wide" id="btnFund" style="width:100%;margin-bottom:8px">재무제표 자동 수집</button>
+          <div class="hint" id="fundHint">Yahoo Finance 연간 재무제표(매출·이익·영업이익률·부채비율·자기자본·EPS·배당)를 키 없이 가져옵니다. 자동 조정 모드가 켜져 있으면 종목을 불러올 때 자동으로도 채워집니다.</div>
         </div>
       </div>
 
@@ -529,36 +526,78 @@ function demoBars(symbol, n = 1250) {
   return bars;
 }
 
-/* Alpha Vantage 일봉 (키가 있을 때 실데이터 소스) */
-async function fetchAVDaily(symbol, key, years) {
-  const url = `https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(symbol)}&outputsize=full&apikey=${encodeURIComponent(key)}`;
-  const j = JSON.parse(await fetchText(url, 20000));
-  const ts = j["Time Series (Daily)"];
-  if (!ts) throw new Error(j.Note || j.Information || "Alpha Vantage 일봉 없음");
-  const keys = Object.keys(ts).sort();
-  const bars = keys.map((k) => {
-    const r = ts[k];
-    return { t: new Date(k + "T00:00:00").getTime(), date: new Date(k + "T00:00:00"),
-      o: +r["1. open"], h: +r["2. high"], l: +r["3. low"], c: +r["4. close"], v: +r["5. volume"] };
-  }).filter((b) => Number.isFinite(b.c));
-  const cut = bars.slice(-Math.round(years * 252));
-  if (cut.length < 120) throw new Error("Alpha Vantage 데이터 부족");
-  return cut;
+/* 실제 재무제표 — Yahoo Finance fundamentals-timeseries (API 키 불필요) */
+async function fetchFundamentalsKeyless(symbol, lastClose) {
+  const types = [
+    "annualTotalRevenue", "annualOperatingRevenue", "annualNetIncome", "annualNetIncomeCommonStockholders",
+    "annualOperatingIncome", "annualStockholdersEquity", "annualTotalLiabilitiesNetMinorityInterest",
+    "annualBasicEPS", "annualDilutedEPS", "annualShareIssued", "annualOrdinarySharesNumber",
+    "annualCashDividendsPaid", "annualGrossProfit",
+  ].join(",");
+  const p2 = Math.floor(Date.now() / 1000), p1 = p2 - 7 * 365 * 86400;
+  const url = `${YAHOO}/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}` +
+    `?symbol=${encodeURIComponent(symbol)}&type=${types}&period1=${p1}&period2=${p2}`;
+  const { json, via } = await fetchJSONviaProxy(url);
+  const res = json?.timeseries?.result || [];
+  const series = (names) => {
+    for (const nm of names) {
+      const item = res.find((r) => r[nm]);
+      if (!item) continue;
+      const vals = (item[nm] || [])
+        .filter((v) => v && v.reportedValue && Number.isFinite(v.reportedValue.raw))
+        .sort((a, b) => (a.asOfDate < b.asOfDate ? -1 : 1));
+      if (vals.length) return vals.map((v) => ({ date: v.asOfDate, v: v.reportedValue.raw }));
+    }
+    return [];
+  };
+  const rev = series(["annualTotalRevenue", "annualOperatingRevenue"]);
+  const ni = series(["annualNetIncome", "annualNetIncomeCommonStockholders"]);
+  const opInc = series(["annualOperatingIncome"]);
+  const eq = series(["annualStockholdersEquity"]);
+  const liab = series(["annualTotalLiabilitiesNetMinorityInterest"]);
+  const eps = series(["annualDilutedEPS", "annualBasicEPS"]);
+  const shares = series(["annualShareIssued", "annualOrdinarySharesNumber", "annualDilutedAverageShares"]);
+  const div = series(["annualCashDividendsPaid"]);
+  const last = (a) => (a.length ? a[a.length - 1].v : null);
+  const prev = (a) => (a.length > 1 ? a[a.length - 2].v : null);
+  const growth = (a) => { const l = last(a), p = prev(a); return l !== null && p ? ((l - p) / Math.abs(p)) * 100 : null; };
+
+  const out = {};
+  const rg = growth(rev); if (rg !== null) out.fRevG = rg;
+  const eg = growth(eps) !== null ? growth(eps) : growth(ni); if (eg !== null) out.fEpsG = eg;
+  if (last(opInc) !== null && last(rev)) out.fMargin = (last(opInc) / last(rev)) * 100;
+  if (last(liab) !== null && last(eq)) out.fDebt = (last(liab) / last(eq)) * 100;
+  const sh = last(shares), mc = sh && lastClose ? sh * lastClose : null;
+  if (mc && last(ni)) out.fPer = clamp(mc / last(ni), 1, 200);
+  if (mc && last(eq)) out.fPbr = clamp(mc / last(eq), 0.1, 30);
+  if (last(ni) !== null && last(eq)) out.fRoe = (last(ni) / last(eq)) * 100;
+  if (mc && last(div)) out.fDiv = clamp((Math.abs(last(div)) / mc) * 100, 0, 20);
+
+  Object.keys(out).forEach((k) => { if (!Number.isFinite(out[k])) delete out[k]; });
+  return { values: out, via, asOf: eq.length ? eq[eq.length - 1].date : null, count: Object.keys(out).length };
+}
+
+/* 시장 대비 베타 (가격 데이터에서 계산, 키 불필요) */
+function betaVsMarket(bars, mktBars) {
+  if (!mktBars || mktBars.length < 80) return null;
+  const n = Math.min(bars.length, mktBars.length, 250);
+  const sr = [], mr = [];
+  for (let i = 1; i < n; i++) {
+    sr.push(Math.log(bars[bars.length - i].c / bars[bars.length - i - 1].c));
+    mr.push(Math.log(mktBars[mktBars.length - i].c / mktBars[mktBars.length - i - 1].c));
+  }
+  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  const sm = mean(sr), mm = mean(mr);
+  let cov = 0, vm = 0;
+  for (let i = 0; i < sr.length; i++) { cov += (sr[i] - sm) * (mr[i] - mm); vm += (mr[i] - mm) ** 2; }
+  if (vm <= 0) return null;
+  return clamp(cov / vm, 0.1, 3);
 }
 
 async function fetchHistory(symbol, years) {
   const key = "sf_hist_" + symbol + "_" + years;
   const cached = cacheGet(key, 60 * 60 * 1000);
   if (cached) { log(`캐시 사용: ${symbol} (${cached.length}봉)`, "mut"); return cached; }
-  let avk = null; try { avk = localStorage.getItem("sf_avkey"); } catch (e) {}
-  if (avk) {
-    try {
-      const av = await fetchAVDaily(symbol, avk, years);
-      log(`가격 ${av.length}봉 수신 · ${symbol} · via alpha-vantage`, "ok");
-      cacheSet(key, av);
-      return av;
-    } catch (e) { log(`Alpha Vantage 실패(${e.message}) → 프록시 시도`, "warn"); }
-  }
   const range = years >= 10 ? "10y" : Math.max(1, Math.ceil(years)) + "y";
   const target = `${YAHOO}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=1d&includePrePost=false&events=div%2Csplit`;
   const { json, via } = await fetchJSONviaProxy(target);
@@ -591,26 +630,6 @@ async function fetchMarketProxy() {
   return null;
 }
 
-async function fetchFundamentalsAV(symbol, key) {
-  const url = `https://www.alphavantage.co/query?function=OVERVIEW&symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(key)}`;
-  const txt = await fetchText(url, 20000);
-  const j = JSON.parse(txt);
-  if (j.Note || j.Information) throw new Error(j.Note || j.Information);
-  if (!j.Symbol) throw new Error("Alpha Vantage 응답에 데이터 없음");
-  const num = (v) => (v === "None" || v === "-" || v === undefined || v === null ? null : parseFloat(v));
-  const out = {
-    fRevG: num(j.QuarterlyRevenueGrowthYOY) !== null ? num(j.QuarterlyRevenueGrowthYOY) * 100 : null,
-    fEpsG: num(j.QuarterlyEarningsGrowthYOY) !== null ? num(j.QuarterlyEarningsGrowthYOY) * 100 : null,
-    fMargin: num(j.OperatingMarginTTM) !== null ? num(j.OperatingMarginTTM) * 100 : null,
-    fDebt: num(j.DebtEquityRatio) !== null ? num(j.DebtEquityRatio) * 100 : null,
-    fPer: num(j.PERatio),
-    fPbr: num(j.PriceToBookRatio),
-    fRoe: num(j.ReturnOnEquityTTM) !== null ? num(j.ReturnOnEquityTTM) * 100 : null,
-    fBeta: num(j.Beta),
-    fDiv: num(j.DividendYield) !== null ? num(j.DividendYield) * 100 : null,
-  };
-  return out;
-}
 
 /* =====================================================================
    FEATURE ENGINEERING
@@ -1235,13 +1254,25 @@ async function runPrediction() {
     if (h > 260) throw new Error("목표일이 너무 멉니다 (영업일 " + h + "일). 1년 이내로 선택하세요.");
     log(`목표일 ${tDate.toLocaleDateString("ko-KR")} · 예측 구간 <b>${h}영업일</b> (주말 제외, 공휴일 미반영)`);
 
-    // 3) market proxy (시장 동조)
-    let mkt = null;
-    if (S.mktW > 0.01) {
-      log("시장 지수(S&P500/코스피) 수집…", "mut");
-      mkt = await fetchMarketProxy();
-      if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
+    // 3) 시장 지수 + 실제 재무제표 (둘 다 키 불필요, 병렬 수집)
+    const wantFund = auto || $("fundHint").dataset.auto === "1";
+    log("시장 지수 · 재무제표 수집…", "mut");
+    const [mktRes, fundRes] = await Promise.allSettled([
+      S.mktW > 0.01 ? fetchMarketProxy() : Promise.resolve(null),
+      wantFund ? fetchFundamentalsKeyless(symbol, lastBar.c) : Promise.resolve(null),
+    ]);
+    const mkt = mktRes.status === "fulfilled" ? mktRes.value : null;
+    if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
+    if (fundRes.status === "fulfilled" && fundRes.value && fundRes.value.count) {
+      applyFundValues(fundRes.value.values);
+      log(`실제 재무제표 ${fundRes.value.count}개 항목 반영 · 기준 ${fundRes.value.asOf} · via ${fundRes.value.via}`, "ok");
+      $("tagFund").textContent = "실데이터";
+    } else if (wantFund) {
+      const msg = fundRes.status === "rejected" ? fundRes.reason.message : "항목 없음";
+      log(`재무제표 자동 수집 실패(${msg}) — 입력값을 사용합니다.`, "warn");
     }
+    const beta = betaVsMarket(bars, mkt ? mkt.bars : null);
+    if (beta !== null) { S.fBeta = +beta.toFixed(2); syncSlidersToUI(); }
 
     // 4) auto tune
     if (auto) {
@@ -1394,23 +1425,33 @@ async function doSearch() {
   }
 }
 
+function applyFundValues(values) {
+  let n = 0;
+  Object.keys(values).forEach((k) => {
+    if (k in S && Number.isFinite(values[k])) { S[k] = +values[k].toFixed(2); n++; }
+  });
+  syncSlidersToUI(); saveSettings();
+  return n;
+}
+
 async function loadFundamentals() {
-  const key = $("avKey").value.trim();
-  const sym = (CURRENT_SYMBOL || $("q").value.trim() || "").split(".")[0];
-  if (!key) { log("Alpha Vantage API 키를 입력하세요. (alphavantage.co에서 무료 발급)", "warn"); return; }
+  const sym = CURRENT_SYMBOL || $("q").value.trim();
   if (!sym) { log("먼저 종목을 지정하세요.", "warn"); return; }
-  localStorage.setItem("sf_avkey", key);
+  const lastClose = chartState.data ? chartState.data.lastPrice : null;
+  $("btnFund").disabled = true;
   $("tagFund").textContent = "수집 중…";
   try {
-    const f = await fetchFundamentalsAV(sym, key);
-    let n = 0;
-    Object.keys(f).forEach((k) => { if (f[k] !== null && Number.isFinite(f[k]) && k in S) { S[k] = +f[k].toFixed(2); n++; } });
-    syncSlidersToUI(); saveSettings();
-    log(`실데이터 재무제표 ${n}개 항목 반영 (${sym})`, "ok");
+    const f = await fetchFundamentalsKeyless(sym, lastClose);
+    if (!f.count) throw new Error("재무 항목을 찾지 못했습니다");
+    const n = applyFundValues(f.values);
+    log(`실제 재무제표 ${n}개 항목 반영 (${sym}) · 기준 ${f.asOf} · via ${f.via}`, "ok");
     $("tagFund").textContent = "실데이터";
+    $("fundHint").dataset.auto = "1";
   } catch (e) {
-    log("재무 데이터 실패: " + e.message, "err");
+    log("재무 데이터 실패: " + e.message + " — 직접 입력값을 사용합니다.", "warn");
     $("tagFund").textContent = "수동 입력";
+  } finally {
+    $("btnFund").disabled = false;
   }
 }
 
@@ -1437,7 +1478,6 @@ function init() {
   $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") runPrediction(); });
   $("btnRun").addEventListener("click", runPrediction);
   $("btnFund").addEventListener("click", loadFundamentals);
-  try { $("avKey").value = localStorage.getItem("sf_avkey") || ""; } catch (e) {}
 
   tf.ready().then(() => {
     $("pillBackend").innerHTML = `backend <b>${tf.getBackend()}</b>`;
