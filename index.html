@@ -160,6 +160,16 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
   color:var(--dim);cursor:pointer;transition:.15s}
 .chip:hover{border-color:var(--mint2);color:var(--mint)}
 .hint{font-size:11px;color:var(--dim2);margin-top:6px;line-height:1.5}
+select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;border-radius:9px;padding:9px 10px;font-size:13px}
+.popup{position:fixed;right:18px;bottom:18px;z-index:90;display:none}
+.popup.show{display:block}
+.popup-box{width:min(360px,calc(100vw - 36px));background:#101827;border:1px solid #26324a;border-radius:14px;padding:14px 15px;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+.popup-head{display:flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;color:#e8eefc;margin-bottom:7px}
+.popup-dot{width:9px;height:9px;border-radius:50%;background:#4a90e2;flex:none}
+.popup.ok .popup-dot{background:#28c281}.popup.warn .popup-dot{background:#e0a33e}.popup.err .popup-dot{background:#e0574a}
+.popup-body{font-size:12.5px;line-height:1.55;color:#aab6cd;white-space:pre-line}
+.popup-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:11px}
+.popup-actions .btn{width:auto;padding:6px 12px;font-size:12px}
 .spin{display:inline-block;width:12px;height:12px;border:2px solid rgba(4,35,28,.35);border-top-color:#04231c;
   border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -226,6 +236,11 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
 
       <div class="card">
         <h2>2 · 학습 설정 <span class="tag" id="tagTrain">수동</span></h2>
+        <div class="group" style="margin-top:0">
+          <div class="gname">모델 구조 (여러 구조 결합)</div>
+          <select id="archSel" class="sel"></select>
+          <div class="hint" id="archHint" style="margin-top:6px">LSTM+Dense 결합은 시계열 요약(LSTM)과 원시 창(Dense)을 함께 학습합니다. 자동 조정 모드와 무관하게 적용됩니다.</div>
+        </div>
         <div id="trainingSliders"></div>
       </div>
 
@@ -1364,6 +1379,91 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
   return { X, Y, count, nf, idx };
 }
 
+/* ---------------- 모델 구조 (여러 구조를 결합해 성능 비교 후 기본값 결정) ---------------- */
+const ARCH_LIST = [
+  ["hybrid", "LSTM + Dense 결합 (권장)"],
+  ["deep", "LSTM×2 + Dense×2 (깊게)"],
+  ["cnn-lstm", "CNN + LSTM"],
+  ["gru-lstm", "LSTM + GRU"],
+  ["bi-lstm", "양방향 LSTM"],
+  ["lstm", "LSTM 기본"],
+];
+function archOf() {
+  const v = localStorage.getItem("sf_arch") || "hybrid";
+  return ARCH_LIST.some(([k]) => k === v) ? v : "hybrid";
+}
+function buildModel(arch, cfg, seqLen, nf) {
+  const units = Math.max(8, Math.round(cfg.units));
+  const drop = cfg.dropout;
+  const head = (m) => {
+    m.add(tf.layers.dense({ units: 16, activation: "relu" }));
+    m.add(tf.layers.dropout({ rate: drop }));
+    m.add(tf.layers.dense({ units: 1 }));
+  };
+  const a = ARCH_LIST.some(([k]) => k === arch) ? arch : "hybrid";
+
+  // (1) LSTM + Dense 병렬 결합: 시계열 요약(LSTM)과 원시 창(Flatten→Dense)을 합쳐 학습
+  if (a === "hybrid") {
+    const inp = tf.input({ shape: [seqLen, nf] });
+    const lstmOut = tf.layers.lstm({ units, dropout: drop, kernelInitializer: "glorotUniform" }).apply(inp);
+    const flat = tf.layers.flatten().apply(inp);
+    const denseOut = tf.layers.dense({ units: Math.max(8, Math.round(units * 0.5)), activation: "relu" }).apply(flat);
+    const merged = tf.layers.concatenate().apply([lstmOut, denseOut]);
+    const h = tf.layers.dense({ units: 16, activation: "relu" }).apply(merged);
+    const hd = tf.layers.dropout({ rate: drop }).apply(h);
+    const out = tf.layers.dense({ units: 1 }).apply(hd);
+    return tf.model({ inputs: inp, outputs: out });
+  }
+
+  const model = tf.sequential();
+  if (a === "cnn-lstm") {
+    model.add(tf.layers.conv1d({
+      filters: Math.max(8, Math.round(units * 0.8)), kernelSize: 3, padding: "same",
+      activation: "relu", inputShape: [seqLen, nf],
+    }));
+    model.add(tf.layers.maxPooling1d({ poolSize: 2, strides: 2 }));
+    model.add(tf.layers.lstm({ units, dropout: drop, kernelInitializer: "glorotUniform" }));
+    head(model);
+    return model;
+  }
+  if (a === "gru-lstm") {
+    model.add(tf.layers.lstm({ units, inputShape: [seqLen, nf], returnSequences: true, dropout: drop, kernelInitializer: "glorotUniform" }));
+    model.add(tf.layers.gru({ units: Math.max(8, Math.round(units * 0.6)), dropout: drop }));
+    head(model);
+    return model;
+  }
+  if (a === "bi-lstm") {
+    model.add(tf.layers.bidirectional({
+      layer: tf.layers.lstm({ units: Math.max(6, Math.round(units / 2)), dropout: drop, kernelInitializer: "glorotUniform" }),
+      inputShape: [seqLen, nf],
+    }));
+    head(model);
+    return model;
+  }
+  if (a === "deep") {
+    model.add(tf.layers.lstm({ units, inputShape: [seqLen, nf], returnSequences: true, dropout: drop, kernelInitializer: "glorotUniform" }));
+    model.add(tf.layers.lstm({ units: Math.max(8, Math.round(units * 0.6)), dropout: drop }));
+    model.add(tf.layers.dense({ units: 32, activation: "relu" }));
+    model.add(tf.layers.dropout({ rate: drop }));
+    model.add(tf.layers.dense({ units: 16, activation: "relu" }));
+    model.add(tf.layers.dense({ units: 1 }));
+    return model;
+  }
+  // (기본) LSTM 체인 — cfg.layers 만큼
+  model.add(tf.layers.lstm({
+    units, inputShape: [seqLen, nf], returnSequences: cfg.layers > 1,
+    dropout: drop, kernelInitializer: "glorotUniform",
+  }));
+  for (let i = 1; i < cfg.layers; i++) {
+    model.add(tf.layers.lstm({
+      units: Math.max(8, Math.round(units * (i === 1 ? 0.6 : 0.5))),
+      returnSequences: i < cfg.layers - 1, dropout: drop,
+    }));
+  }
+  head(model);
+  return model;
+}
+
 async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
   const retStd = (() => {
     let s = 0, c = 0;
@@ -1384,25 +1484,11 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
   const xv = tf.tensor3d(slice(seq.X, trainCount * seqLen * nf, valCount * seqLen * nf), [valCount, seqLen, nf]);
   const yv = tf.tensor2d(slice(seq.Y, trainCount, valCount), [valCount, 1]);
 
-  const model = tf.sequential();
-  const units = Math.max(8, Math.round(cfg.units));
-  model.add(tf.layers.lstm({
-    units, inputShape: [seqLen, nf], returnSequences: cfg.layers > 1,
-    dropout: cfg.dropout, kernelInitializer: "glorotUniform",
-  }));
-  for (let i = 1; i < cfg.layers; i++) {
-    model.add(tf.layers.lstm({
-      units: Math.max(8, Math.round(units * (i === 1 ? 0.6 : 0.5))),
-      returnSequences: i < cfg.layers - 1, dropout: cfg.dropout,
-    }));
-  }
-  model.add(tf.layers.dense({ units: 16, activation: "relu" }));
-  model.add(tf.layers.dropout({ rate: cfg.dropout }));
-  model.add(tf.layers.dense({ units: 1 }));
-
+  const arch = cfg.arch || archOf();
+  const model = buildModel(arch, cfg, seqLen, nf);
   model.compile({
     optimizer: tf.train.adam(Math.pow(10, cfg.lrExp)),
-    loss: "meanSquaredError",
+    loss: cfg.lossFn || "meanSquaredError",
     metrics: ["mae"],
   });
 
@@ -1480,19 +1566,35 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   const newsW = nz(cfg.newsW, 0.2);
   const wsum = Math.max(1e-6, cfg.trendW + cfg.revW + cfg.momW + cfg.volW + cfg.fundW + cfg.mktW + newsW);
 
+  // 장기 예측: 모델 순환은 앞 hModel 스텝까지만(속도·오차 관리), 이후는 통계 경로로 연장
+  const hModel = Math.min(h, 120);
+  const longDrift = (() => {
+    const rs = [];
+    for (let i = Math.max(1, bars.length - 500); i < bars.length; i++) {
+      if (bars[i].c > 0 && bars[i - 1].c > 0) rs.push(Math.log(bars[i].c / bars[i - 1].c));
+    }
+    if (!rs.length) return 0;
+    rs.sort((a, b) => a - b);
+    const med = rs[Math.floor(rs.length / 2)];
+    return clamp(med, -0.0008, 0.0008);      // 연 ±22% 상한 (장기 외삽 폭주 방지)
+  })();
+
   for (let s = 1; s <= h; s++) {
     if (ext.length > 190) { ext = ext.slice(-140); if (extAux) extAux = extAux.slice(-140); }
-    const { M, ret } = buildMatrix(ext, extAux);
-    const Ms = applyScaler(M, sc);
-    const n = Ms.length;
-    const win = Ms.slice(n - seqLen, n);
-    if (win.length < seqLen) break;
-    const rModel = tf.tidy(() => {
-      const inp = tf.tensor3d([win], [1, seqLen, win[0].length]);
-      const p = model.predict(inp);
-      const v = p.dataSync()[0];
-      return v;
-    }) * retStd;
+    let rModel = 0;
+    if (s <= hModel) {
+      const { M, ret } = buildMatrix(ext, extAux);
+      const Ms = applyScaler(M, sc);
+      const n = Ms.length;
+      const win = Ms.slice(n - seqLen, n);
+      if (win.length < seqLen) break;
+      rModel = tf.tidy(() => {
+        const inp = tf.tensor3d([win], [1, seqLen, win[0].length]);
+        const p = model.predict(inp);
+        const v = p.dataSync()[0];
+        return v;
+      }) * retStd;
+    }
 
     const closes = ext.map((b) => b.c);
     const n2 = closes.length;
@@ -1501,7 +1603,7 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     const r5 = n2 > 5 ? Math.log(closes[n2 - 1] / closes[n2 - 6]) : 0;
     const vols = ext.map((b) => b.v);
     const vm = smaAt(vols, n2 - 1, 20) || avgVol, vs = sdAt(vols, n2 - 1, 20, vm) || 1;
-    const volZ = clamp((vols[n2 - 1] - vm) / (vs || 1), -3, 3);
+    const volZ = s <= hModel ? clamp((vols[n2 - 1] - vm) / (vs || 1), -3, 3) : 0;
 
     const revSig = 0.020 * Math.log(sma20 / price);          // 평균 회귀
     const momSig = 0.5 * (mom20 / 20);                        // 모멘텀 지속
@@ -1510,14 +1612,24 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     const mktSig = 0.5 * mktDaily;                            // 시장 동조
     const newsSig = 0.0010 * nz(newsScore, 0);                // 뉴스·공시 감성(수동)
 
-    let r = (cfg.trendW * rModel + cfg.revW * revSig + cfg.momW * momSig +
-             cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig + newsW * newsSig) / wsum;
-    r *= Math.pow(cfg.damping, s);
+    let r;
+    if (s <= hModel) {
+      r = (cfg.trendW * rModel + cfg.revW * revSig + cfg.momW * momSig +
+           cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig + newsW * newsSig) / wsum;
+      r *= Math.pow(cfg.damping, s);
+    } else {
+      // 장기 구간: 모델 신호가 의미를 잃으므로 학습 구간 평균 성장(완만히 감쇠) + 재무·시장 신호만 사용
+      const k = s - hModel;
+      r = longDrift * Math.exp(-k / 300) * 0.8 + 0.30 * fundSig + 0.20 * mktSig;
+      r *= Math.pow(0.9995, k);
+    }
     r = clamp(r, -cfg.capSigma * sigma, cfg.capSigma * sigma);
     if (!Number.isFinite(r)) r = 0;
 
     price = price * Math.exp(r);
-    const cumSd = sigma * Math.sqrt(s) * cfg.uncert;
+    const longExtra = s > hModel ? 1 + 0.5 * ((s - hModel) / 260) : 1;   // 장기 오차 추가 확대
+    const cumSdRaw = sigma * Math.sqrt(s) * cfg.uncert * Math.min(3, longExtra);
+    const cumSd = 0.8 * Math.tanh(cumSdRaw / 0.8);                        // 포화: 구간이 무한정 벌어지지 않게
     out.dates.push(dates[s - 1]);
     out.path.push(price);
     out.returns.push(r);
@@ -1774,6 +1886,7 @@ const cfgFromSettings = () => ({
   years: S.years, valSplit: S.valSplit,
   trendW: S.trendW, revW: S.revW, momW: S.momW, volW: S.volW, fundW: S.fundW, mktW: S.mktW, newsW: S.newsW,
   damping: S.damping, zBand: S.zBand, uncert: S.uncert, capSigma: S.capSigma,
+  arch: archOf(),
 });
 
 function tradingDays(fromDate, toDate) {
@@ -1905,8 +2018,9 @@ async function runPrediction() {
     const tDate = new Date(targetStr + "T00:00:00");
     const h = tradingDays(lastBar.date, tDate);
     if (h <= 0) throw new Error("목표일이 기준일(" + lastBar.date.toLocaleDateString("ko-KR") + ")보다 이릅니다.");
-    if (h > 260) throw new Error("목표일이 너무 멉니다 (영업일 " + h + "일). 1년 이내로 선택하세요.");
+    if (h > 1300) throw new Error("목표일이 너무 멉니다 (영업일 " + h + "일). 5년(약 1300영업일) 이내로 선택하세요.");
     log(`목표일 ${tDate.toLocaleDateString("ko-KR")} · 예측 구간 <b>${h}영업일</b> (주말 제외, 공휴일 미반영)`);
+    if (h > 120) log(`장기 예측: 앞 120영업일은 모델이 직접 굴리고, 그 뒤는 학습된 추세·재무 신호로 이어 붙입니다 (오차 범위가 넓어집니다).`, "warn");
 
     // 3) 시장 지수 + 재무제표 + 12개 영역 보조 데이터 (모두 키 불필요, 병렬 수집)
     const wantFund = true;   // 회사 정보는 자동 조정 여부와 상관없이 항상 불러옴
@@ -1926,6 +2040,7 @@ async function runPrediction() {
       if (!keepManual) applyFundValues(fv.values);
       setFundTag(fv.count, `기준 ${fv.asOf} · ${fv.via}`);
       $("fundHint").textContent = FUND_HINT_TEXT;
+      popupFundResult(fv, symbol);
       if (fv.stale) {
         log(`재무제표는 마지막 저장값 사용 (기준 ${fv.asOf}, ${fv.count}개 항목) · 최신값은 백그라운드에서 갱신 중`, "warn");
       } else if (keepManual) {
@@ -2024,6 +2139,7 @@ async function runPrediction() {
       if (nModels > 1) log(`모델 ${mi + 1}/2 학습 완료 · ${mm.secs.toFixed(1)}초`, "mut");
     }
     Ms = null;                                               // 학습 후 행렬 해제 (GC)
+    log(`구조 ${(ARCH_LIST.find(([k]) => k === cfg.arch) || ["", cfg.arch])[1]} · 파라미터 ${metrics.nParams.toLocaleString()}`, "mut");
     log(`학습 완료 · ${metrics.epochsRun}에폭 · ${metrics.secs.toFixed(1)}초 · 표본 ${metrics.trainCount}${metrics.stride > 1 ? "(스트라이드 " + metrics.stride + ")" : ""} · 파라미터 ${metrics.nParams.toLocaleString()}`, "ok");
     $("progBar").style.width = "94%";
 
@@ -2160,8 +2276,10 @@ async function warmSymbol(q) {
       log(fundV.stale
         ? `재무제표 마지막 저장값 ${fundV.count}개 항목 사용 (기준 ${fundV.asOf})`
         : `재무제표 ${fundV.count}개 항목 준비 · 기준 ${fundV.asOf} · via ${fundV.via}`, fundV.stale ? "warn" : "ok");
+      popupFundResult(fundV, r.symbol);
     } else if (!fundV) {
       log("재무제표를 아직 받지 못했습니다 · 예측 실행 때 다시 시도합니다.", "warn");
+      popupFundResult(null, r.symbol);
     }
     updateAreaGrid(auxV, mktV, { status: fundV && fundV.count ? "fulfilled" : "rejected", value: fundV }, r.symbol);
     log(`데이터 준비 완료 · 예측 실행을 누르면 바로 학습합니다`, "ok");
@@ -2247,6 +2365,35 @@ function applyFundValues(values) {
   return n;
 }
 
+/* ---------------- 알림 팝업 (재무제표 성공/실패 사유 표시) ---------------- */
+let POPUP_TIMER = null;
+function hidePopup() {
+  $("popup").className = "popup";
+  if (POPUP_TIMER) { clearTimeout(POPUP_TIMER); POPUP_TIMER = null; }
+}
+function showPopup(kind, title, body, opts) {
+  const o2 = opts || {};
+  $("popup").className = "popup show " + (kind || "ok");
+  $("popupTitle").textContent = title;
+  $("popupBody").textContent = body || "";
+  const retry = $("popupRetry");
+  if (o2.onRetry) { retry.style.display = ""; retry.onclick = () => { hidePopup(); o2.onRetry(); }; }
+  else { retry.style.display = "none"; retry.onclick = null; }
+  if (POPUP_TIMER) clearTimeout(POPUP_TIMER);
+  if (o2.ms) POPUP_TIMER = setTimeout(hidePopup, o2.ms);
+}
+function popupFundResult(f, sym, errMsg) {
+  if (f && f.count) {
+    showPopup("ok", `재무제표 ${f.count}개 항목 로드 완료`,
+      `${sym} · 기준 ${f.asOf}\n출처: ${f.via}${f.stale ? "\n(저장값 사용 · 최신값은 백그라운드 갱신 중)" : ""}`,
+      { ms: 6000 });
+  } else {
+    showPopup("err", "재무제표를 불러오지 못했습니다",
+      `${sym}\n사유: ${errMsg || (f && f.error) || "재무 항목 없음"}\n\n네트워크나 프록시 응답 문제일 수 있습니다. 다시 시도해 주세요.`,
+      { onRetry: () => loadFundamentals() });
+  }
+}
+
 async function loadFundamentals() {
   const sym = CURRENT_SYMBOL || $("q").value.trim();
   if (!sym) { log("먼저 종목을 지정하세요.", "warn"); return; }
@@ -2264,11 +2411,13 @@ async function loadFundamentals() {
     $("btnFund").textContent = "재무제표 다시 불러오기";
     $("fundHint").textContent = FUND_HINT_TEXT;
     $("fundHint").dataset.auto = "1";
+    popupFundResult(f, sym);
   } catch (e) {
     log("재무 데이터 실패: " + e.message + " · 저장된 값도 없어 직접 입력값을 사용합니다.", "warn");
     $("tagFund").textContent = "수집 실패";
     $("tagFund").title = e.message || "";
     $("btnFund").textContent = "재무제표 다시 시도";
+    popupFundResult(null, sym, e.message);
   } finally {
     $("btnFund").disabled = false;
   }
@@ -2298,6 +2447,19 @@ function init() {
   $("q").addEventListener("input", (e) => scheduleWarm(e.target.value));
   $("btnRun").addEventListener("click", runPrediction);
   $("btnFund").addEventListener("click", loadFundamentals);
+  $("popupClose").addEventListener("click", hidePopup);
+
+  // 모델 구조 선택
+  const asel = $("archSel");
+  if (asel) {
+    asel.innerHTML = ARCH_LIST.map(([k, label]) => `<option value="${k}">${label}</option>`).join("");
+    asel.value = archOf();
+    asel.addEventListener("change", () => {
+      localStorage.setItem("sf_arch", asel.value);
+      const label = (ARCH_LIST.find(([k]) => k === asel.value) || ["", asel.value])[1];
+      log(`모델 구조 변경: ${label} · 다음 예측부터 적용`, "mut");
+    });
+  }
 
   // 메모리 절약: GPU 텍스처 즉시 해제
   try { tf.env().set("WEBGL_DELETE_TEXTURE_THRESHOLD", 0); } catch (e) {}
@@ -2311,6 +2473,10 @@ function init() {
   const p = new URLSearchParams(location.search);
   if (p.get("fast") === "1") { S.epochs = 4; S.units = 16; S.seqLen = 20; syncSlidersToUI(); $("autoTune").checked = false; applyAutoUI(); }
   $("q").value = p.get("ticker") || "005930";
+  try {
+    const mx = new Date(); mx.setFullYear(mx.getFullYear() + 5);
+    $("targetDate").max = mx.toISOString().slice(0, 10);
+  } catch (e) {}
 
   // 뉴스 감성 슬라이더
   const ns = $("r_newsSent");
@@ -2341,5 +2507,15 @@ function init() {
 }
 document.addEventListener("DOMContentLoaded", init);
 </script>
+  <div id="popup" class="popup">
+    <div class="popup-box">
+      <div class="popup-head"><span class="popup-dot" id="popupDot"></span><span id="popupTitle">알림</span></div>
+      <div class="popup-body" id="popupBody"></div>
+      <div class="popup-actions">
+        <button class="btn" id="popupRetry" style="display:none">다시 시도</button>
+        <button class="btn primary" id="popupClose">닫기</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
