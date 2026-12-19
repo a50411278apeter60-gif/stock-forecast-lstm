@@ -1834,16 +1834,35 @@ async function warmSymbol(q) {
   if (!key || key === WARM_KEY || RUNNING || !canWarm(q)) return;
   WARM_KEY = key;
   try {
-    const { symbol } = await resolveAndLoad(q);
+    $("pillData").innerHTML = `data <b>불러오는 중…</b>`;
+    $("pillData").className = "pill";
+    const r = await resolveAndLoad(q);
     if (RUNNING) return;
-    log(`데이터 미리 준비 중: ${symbol}`, "mut");
-    await Promise.allSettled([
-      withTimeout(fetchMarketProxy(symbol), 11000, null),
-      withTimeout(fetchFundamentalsKeyless(symbol, 0), 12000, null),
-      withTimeout(fetchAuxSeries(symbol, CURRENT_SECTOR), 12000, null),
+    const bars = reviveBars(r.bars || []);
+    const last = bars.length ? bars[bars.length - 1] : null;
+    $("pillData").innerHTML = `data <b>${r.symbol}</b> · ${bars.length}봉 · 준비됨`;
+    $("pillData").className = "pill ok";
+    if (last && last.date instanceof Date) $("baseDate").value = last.date.toLocaleDateString("ko-KR");
+    log(`데이터 미리 준비 중: ${r.symbol} · ${bars.length}봉`, "mut");
+    const settled = await Promise.allSettled([
+      withTimeout(fetchMarketProxy(r.symbol), 11000, null),
+      withTimeout(fetchFundamentalsKeyless(r.symbol, last ? last.c : 0), 12000, null),
+      withTimeout(fetchAuxSeries(r.symbol, CURRENT_SECTOR), 12000, null),
     ]);
+    const pick = (x) => (x.status === "fulfilled" ? x.value : null);
+    const mktV = pick(settled[0]), fundV = pick(settled[1]), auxV = pick(settled[2]);
+    if (fundV && fundV.count && $("autoTune").checked) {
+      applyFundValues(fundV.values);
+      $("tagFund").textContent = "실데이터";
+    }
+    updateAreaGrid(auxV, mktV, { status: fundV && fundV.count ? "fulfilled" : "rejected", value: fundV }, r.symbol);
     log(`데이터 준비 완료 · 예측 실행을 누르면 바로 학습합니다`, "ok");
-  } catch (e) { WARM_KEY = ""; }
+  } catch (e) {
+    WARM_KEY = "";
+    $("pillData").innerHTML = `data <b>연결 실패</b>`;
+    $("pillData").className = "pill warn";
+    log("데이터 미리 준비 실패: " + (e && e.message ? e.message : e) + " · 예측 실행 시 다시 시도합니다.", "warn");
+  }
 }
 function scheduleWarm(q) {
   clearTimeout(WARM_TIMER);
