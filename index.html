@@ -581,7 +581,7 @@ const KR_ALIAS = {
   "삼성물산": "삼성물산", "크래프톤": "크래프톤", "카카오뱅크": "카카오뱅크", "셀트리온": "셀트리온",
 };
 const KR_MAP = (() => {
-  const byName = new Map(), byCode = new Map();
+  const byName = new Map(), byCode = new Map(), byCodeSym = new Map();
   KR_TICKERS_RAW.split(",").forEach((pair) => {
     const i = pair.lastIndexOf("|");
     if (i < 1) return;
@@ -589,9 +589,23 @@ const KR_MAP = (() => {
     if (!name || !symbol) return;
     byName.set(name.replace(/\s+/g, "").toLowerCase(), { name, symbol });
     byCode.set(symbol.split(".")[0], name);
+    byCodeSym.set(symbol.split(".")[0], symbol);
   });
-  return { byName, byCode };
+  return { byName, byCode, byCodeSym };
 })();
+/* 국내 코드의 상장 시장(.KS/.KQ)을 사전·기억값에서 먼저 알아내 불필요한 조회를 건너뜀 */
+function koreanSymbolOfCode(code) {
+  const c = String(code || "").replace(/\..*$/, "");
+  let remembered = "";
+  try { remembered = localStorage.getItem("sf_suf_" + c) || ""; } catch (e) {}
+  const known = KR_MAP.byCodeSym.get(c) || "";
+  if (remembered && known && remembered === known.slice(-3)) return c + remembered;
+  return known || (remembered ? c + remembered : "");
+}
+function rememberSuffix(symbol) {
+  const m = /^(\d{6})\.(KS|KQ)$/.exec(symbol || "");
+  if (m) { try { localStorage.setItem("sf_suf_" + m[1], "." + m[2]); } catch (e) {} }
+}
 
 /* 시가총액 상위 종목 — 동명 접두어 검색 시 우선 노출 */
 const KR_POPULAR = new Map(("삼성전자,SK하이닉스,LG에너지솔루션,삼성바이오로직스,현대자동차,기아,셀트리온,POSCO홀딩스,NAVER,카카오,삼성물산,KB금융,신한지주,하나금융지주,삼성SDI,LG화학,현대모비스,삼성전기,삼성생명,크래프톤,두산에너빌리티,HD현대중공업,한화에어로스페이스,알테오젠,에코프로비엠,에코프로,리노공업,HLB,엔씨소프트,삼성증권,메리츠금융지주,우리금융지주,카카오뱅크,SK이노베이션,SK텔레콤,KT,LG전자,LG,LG유플러스,한국전력,한화오션,삼성중공업,현대건설,대한항공,아모레퍼시픽,하이브,코스맥스,휠라홀딩스,이마트,롯데케미칼").split(",").map((n, i) => [n, i]));
@@ -1750,7 +1764,9 @@ async function resolveAndLoad(q) {
   if (codeIn) {
     // "하나마이크론(067310)" / "005930 삼성전자" → 코드를 우선 사용
     label = koreanNameOfCode(codeIn);
-    candidates.push(codeIn + ".KS", codeIn + ".KQ");
+    const known = koreanSymbolOfCode(codeIn);
+    if (known) candidates.push(known);
+    candidates.push(codeIn + (known.endsWith(".KS") ? ".KQ" : ".KS"));
     log(`입력에서 종목코드 ${codeIn} 인식${label ? " · " + label : ""}`, "mut");
   } else if (looksKoreanCode(up)) {
     // 6자리 코드 → 국내 사전에서 이름 확보 후 Yahoo 심볼 시도
@@ -1790,6 +1806,7 @@ async function resolveAndLoad(q) {
       CURRENT_NAME = label || meta.name || koreanNameOfCode(s) || "";
       if (!CURRENT_SECTOR && meta.sector) CURRENT_SECTOR = meta.sector;
       try { localStorage.setItem("sf_last_sym", s); } catch (e) {}
+      rememberSuffix(s);
       log(`종목 확정: ${s}${CURRENT_NAME ? " · " + CURRENT_NAME : ""}${meta.exchange ? " · " + meta.exchange : ""}`, "ok");
       return { symbol: s, bars };
     } catch (e) { lastErr = e; }
