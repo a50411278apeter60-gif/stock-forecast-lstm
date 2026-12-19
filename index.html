@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-19.25";
+const BUILD = "2026-12-19.26";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2321,14 +2321,14 @@ async function runPrediction() {
     log(`학습 표본 ${prep.trainCount} · 검증 ${prep.valCount} · 데이터 준비 완료 (구성원 공유)`, "mut");
     for (let mi = 0; mi < nModels; mi++) {
       const cfgM = { ...cfg, arch: archs[mi], lean: nModels > 1 };
-      if (nModels > 1) cfgM.units = Math.max(10, Math.round(cfg.units * 0.85));
+      if (nModels > 1) cfgM.units = Math.max(10, Math.round(cfg.units * 0.7));
       const { model, metrics: mm } = await trainModel(prep, ret, cfg.seqLen, cfgM, (ep, tot, loss, vloss) => {
         const p = 8 + ((mi + ep / tot) / nModels) * 84;
         $("progBar").style.width = clamp(p, 8, 92).toFixed(1) + "%";
         if (ep % Math.max(1, Math.round(tot / 8)) === 0 || ep === tot)
           $("runHint").textContent = `${nModels > 1 ? "모델 " + (mi + 1) + "/" + nModels + " · " : ""}에폭 ${ep}/${tot} · loss ${loss.toFixed(5)} · val ${vloss.toFixed(5)}`;
       });
-      modelStats.push({ arch: archs[mi], mape: mm.mape, dir: mm.dirAcc, secs: mm.secs, nParams: mm.nParams });
+      modelStats.push({ arch: archs[mi], mape: mm.mape, dir: mm.dirAcc, secs: mm.secs, nParams: mm.nParams, epochsRun: mm.epochsRun });
       cfgM.calK = mm.calK;
       if (!metrics) metrics = mm;
       const mktDaily = mkt && mkt.bars.length > 21
@@ -2348,6 +2348,8 @@ async function runPrediction() {
       const best = modelStats.reduce((a, b) => (b.mape < a.mape ? b : a), modelStats[0]);
       log(`구조별 검증 MAPE 평균 ${(avgMape * 100).toFixed(2)}% · 최고 ${(best.mape * 100).toFixed(2)}% (${(ARCH_LIST.find(([k]) => k === best.arch) || ["", best.arch])[1]}) → 3종 평균 경로 사용`, "ok");
       metrics.mape = avgMape; metrics.dirAcc = avgDir;
+      metrics.secs = modelStats.reduce((a, b) => a + b.secs, 0);   // 3종 합계 시간
+      metrics.epochsRun = Math.round(modelStats.reduce((a, b) => a + b.epochsRun, 0) / modelStats.length);
     }
     cfg.calK = metrics.calK;
     log(`신호 보정 ×${metrics.calK.toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${(metrics.mapeRaw * 100).toFixed(2)}% → ${(metrics.mape * 100).toFixed(2)}%)`, "mut");
