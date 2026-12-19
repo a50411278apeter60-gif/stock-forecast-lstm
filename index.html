@@ -141,6 +141,16 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
   border-radius:12px;padding:12px 14px;line-height:1.65}
 .disclaimer b{color:#f7a8b6}
 .sr{display:none}
+.areas{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.area{border:1px solid var(--line);border-radius:9px;padding:7px 8px;display:flex;gap:7px;align-items:flex-start;background:#0c111c}
+.area .num{font-family:var(--mono);font-size:9.5px;color:var(--dim2);padding-top:1px}
+.area .nm2{font-size:11.5px;font-weight:600;line-height:1.25}
+.area .sb{font-size:9.5px;color:var(--dim2);line-height:1.3}
+.dot{width:6px;height:6px;border-radius:50%;flex:0 0 auto;margin-top:5px}
+.dot.auto{background:var(--mint);box-shadow:0 0 7px rgba(78,230,184,.6)}
+.dot.proxy{background:var(--amber)}
+.dot.manual{background:var(--blue)}
+.dot.off{background:#3a4560}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
 .chip{font-size:11px;padding:5px 9px;border-radius:7px;border:1px solid var(--line2);background:#0f1521;
   color:var(--dim);cursor:pointer;transition:.15s}
@@ -167,6 +177,7 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
       <span class="pill" id="pillBackend">backend <b>—</b></span>
       <span class="pill" id="pillData">data <b>—</b></span>
       <span class="pill" id="pillAuto">자동 조정 <b>OFF</b></span>
+      <span class="pill" id="pillRam">RAM <b>—</b></span>
       <a class="pill" href="https://github.com/a50411278apeter60-gif/stock-forecast-lstm" target="_blank" rel="noopener">GitHub 저장소</a>
     </div>
   </header>
@@ -230,6 +241,27 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
           <div class="gname">실데이터 수집 · API 키 불필요</div>
           <button class="btn wide" id="btnFund" style="width:100%;margin-bottom:8px">재무제표 자동 수집</button>
           <div class="hint" id="fundHint">Yahoo Finance 연간 재무제표(매출·이익·영업이익률·부채비율·자기자본·EPS·배당)를 키 없이 가져옵니다. 자동 조정 모드가 켜져 있으면 종목을 불러올 때 자동으로도 채워집니다.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>5 · 12개 영역 데이터 <span class="tag" id="tagAreas">대기</span></h2>
+        <div class="areas" id="areaGrid"></div>
+        <div class="group" style="margin-top:12px">
+          <div class="gname">수동 입력 영역</div>
+          <div class="sl">
+            <div class="top"><span class="nm">뉴스·공시 감성</span><span class="vl" id="v_newsSent">0.00</span></div>
+            <input type="range" id="r_newsSent" min="-1" max="1" step="0.05" value="0" />
+          </div>
+          <label class="fl" for="earningsDate">다음 실적 발표일 (선택)</label>
+          <input type="date" id="earningsDate" />
+        </div>
+        <div class="togglerow" style="margin-top:12px">
+          <div>
+            <div class="tt">2-모델 앙상블</div>
+            <div class="ts">두 모델 예측을 평균 → 변동 감소, 학습 2배</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="ensemble" /><span class="track"></span><span class="knob"></span></label>
         </div>
       </div>
 
@@ -336,12 +368,12 @@ function fmtPct(v, digits = 2) {
    ===================================================================== */
 const TRAIN_SLIDERS = [
   { id: "seqLen",  name: "시퀀스 길이 (lookback)", min: 10, max: 120, step: 1,   def: 20,  fmt: v => v + "일" },
-  { id: "units",   name: "LSTM 유닛 수",            min: 8,  max: 128, step: 4,   def: 28,  fmt: v => v },
+  { id: "units",   name: "LSTM 유닛 수",            min: 8,  max: 128, step: 4,   def: 24,  fmt: v => v },
   { id: "layers",  name: "LSTM 레이어 수",          min: 1,  max: 3,   step: 1,   def: 1,   fmt: v => v + "층" },
   { id: "dropout", name: "드롭아웃",                min: 0,  max: 0.6, step: 0.01,def: 0.15,fmt: v => v.toFixed(2) },
   { id: "lrExp",   name: "학습률 (log10)",          min: -4, max: -2,  step: 0.05,def: -2.6,fmt: v => Math.pow(10, v).toFixed(4) },
   { id: "epochs",  name: "에폭",                    min: 10, max: 300, step: 5,   def: 30,  fmt: v => v },
-  { id: "batch",   name: "배치 크기",               min: 8,  max: 128, step: 8,   def: 32,  fmt: v => v },
+  { id: "batch",   name: "배치 크기",               min: 8,  max: 128, step: 8,   def: 64,  fmt: v => v },
   { id: "years",   name: "학습 데이터 기간",        min: 1,  max: 10,  step: 0.5, def: 5,   fmt: v => v + "년" },
   { id: "valSplit",name: "검증 비율",               min: 0.05,max: 0.3,step: 0.01,def: 0.15,fmt: v => (v * 100).toFixed(0) + "%" },
 ];
@@ -352,6 +384,7 @@ const PRED_SLIDERS = [
   { id: "volW",    name: "거래량 가중",             min: 0, max: 1, step: 0.01, def: 0.20, fmt: v => v.toFixed(2) },
   { id: "fundW",   name: "재무(펀더멘털) 가중",     min: 0, max: 1, step: 0.01, def: 0.30, fmt: v => v.toFixed(2) },
   { id: "mktW",    name: "시장 동조 가중",          min: 0, max: 1, step: 0.01, def: 0.20, fmt: v => v.toFixed(2) },
+  { id: "newsW",   name: "뉴스·공시 감성 가중",     min: 0, max: 1, step: 0.01, def: 0.20, fmt: v => v.toFixed(2) },
   { id: "damping", name: "예측 감쇠 (먼 날일수록 약화)", min: 0.80, max: 0.999, step: 0.001, def: 0.985, fmt: v => v.toFixed(3) },
   { id: "zBand",   name: "신뢰구간 z",              min: 0.5, max: 3, step: 0.1, def: 1.6, fmt: v => v.toFixed(1) + "σ" },
   { id: "uncert",  name: "불확실성 확대 계수",      min: 0.5, max: 3, step: 0.1, def: 1.2, fmt: v => v.toFixed(1) },
@@ -367,6 +400,9 @@ const FUND_SLIDERS = [
   { id: "wRoe",    name: "ROE 반영",         min: -1, max: 1, step: 0.05, def: 0.40, fmt: v => v.toFixed(2) },
   { id: "wBeta",   name: "베타(변동성) 반영",min: -1, max: 1, step: 0.05, def: -0.15,fmt: v => v.toFixed(2) },
   { id: "wDiv",    name: "배당수익률 반영",  min: -1, max: 1, step: 0.05, def: 0.15, fmt: v => v.toFixed(2) },
+];
+const EXTRA_FIELDS = [
+  { id: "newsSent", label: "뉴스·공시 감성 (-1 ~ +1)", def: 0, min: -1, max: 1, step: 0.05 },
 ];
 const FUND_FIELDS = [
   { id: "fRevG",  label: "매출 성장률 (%)",    def: 8,   min: -50, max: 200, step: 0.1 },
@@ -384,7 +420,7 @@ const S = {};
 function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem("sf_settings") || "{}"); } catch (e) {}
-  [...TRAIN_SLIDERS, ...PRED_SLIDERS, ...FUND_SLIDERS, ...FUND_FIELDS].forEach((c) => {
+  [...TRAIN_SLIDERS, ...PRED_SLIDERS, ...FUND_SLIDERS, ...FUND_FIELDS, ...EXTRA_FIELDS].forEach((c) => {
     S[c.id] = (typeof saved[c.id] === "number" && Number.isFinite(saved[c.id])) ? saved[c.id] : c.def;
   });
 }
@@ -642,11 +678,15 @@ async function fetchMarketProxy() {
    ===================================================================== */
 const FEATURE_NAMES = [
   "ret1","c/sma5","c/sma20","c/sma60","macd","rsi","bollB","atr","volZ",
-  "mom5","mom20","dd60",
+  "mom5","mom20","dd60","stoch","obvSlope",
   "fGrowth","fMargin","fValue","fQuality",
+  "vixZ","vixMom","tnxMom","fxMom","oilMom","gspcMom","ixicMom","sectorMom",
 ];
-const NF_PRICE = 12;
-const NF_FUND = FEATURE_NAMES.length - NF_PRICE;
+const NF_PRICE = 14, NF_FUND = 4, NF_AUX = 8;
+const AUX_LABELS = {
+  vix: "^VIX 변동성지수", tnx: "^TNX 미국10년금리", fx: "환율(USD/KRW·달러인덱스)",
+  oil: "WTI 유가", gspc: "S&P500", ixic: "나스닥", sector: "섹터 ETF",
+};
 
 function smaAt(a, i, n) { if (i < n - 1) return NaN; let s = 0; for (let k = i - n + 1; k <= i; k++) s += a[k]; return s / n; }
 function sdAt(a, i, n, m) { if (i < n - 1) return NaN; if (m === undefined) m = smaAt(a, i, n); let s = 0; for (let k = i - n + 1; k <= i; k++) { const d = a[k] - m; s += d * d; } return Math.sqrt(s / n); }
@@ -656,11 +696,10 @@ function priceFeatures(bars) {
   const c = bars.map((b) => b.c), v = bars.map((b) => b.v), h = bars.map((b) => b.h), l = bars.map((b) => b.l);
   const ret = new Array(n).fill(0);
   for (let i = 1; i < n; i++) ret[i] = Math.log(c[i] / c[i - 1]);
-  // EMA
   const ema = (arr, span) => { const k = 2 / (span + 1); const out = new Array(arr.length).fill(NaN); let e = arr[0]; out[0] = e; for (let i = 1; i < arr.length; i++) { e = arr[i] * k + e * (1 - k); out[i] = e; } return out; };
   const e12 = ema(c, 12), e26 = ema(c, 26);
   const macd = c.map((_, i) => (e12[i] - e26[i]) / c[i]);
-  // RSI 14 (Wilder)
+  // RSI 14
   const rsi = new Array(n).fill(50);
   let ag = 0, al = 0;
   for (let i = 1; i < n; i++) {
@@ -674,16 +713,25 @@ function priceFeatures(bars) {
   for (let i = 1; i < n; i++) tr[i] = Math.max(h[i] - l[i], Math.abs(h[i] - c[i - 1]), Math.abs(l[i] - c[i - 1]));
   const atr = new Array(n).fill(NaN);
   let a14 = 0;
-  for (let i = 1; i < n; i++) {
-    if (i <= 14) { a14 += tr[i] / 14; atr[i] = a14; }
-    else { a14 = (a14 * 13 + tr[i]) / 14; atr[i] = a14; }
+  for (let i = 1; i < n; i++) { if (i <= 14) { a14 += tr[i] / 14; atr[i] = a14; } else { a14 = (a14 * 13 + tr[i]) / 14; atr[i] = a14; } }
+  // Stochastic %K(14)
+  const stoch = new Array(n).fill(50);
+  for (let i = 14; i < n; i++) {
+    let hh = -Infinity, ll = Infinity;
+    for (let k = i - 13; k <= i; k++) { hh = Math.max(hh, h[k]); ll = Math.min(ll, l[k]); }
+    stoch[i] = hh > ll ? ((c[i] - ll) / (hh - ll)) * 100 : 50;
   }
+  // OBV
+  const obv = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) obv[i] = obv[i - 1] + (c[i] >= c[i - 1] ? v[i] : -v[i]);
+
   const rows = [];
   for (let i = 0; i < n; i++) {
     const s5 = smaAt(c, i, 5), s20 = smaAt(c, i, 20), s60 = smaAt(c, i, 60);
     const sd20 = sdAt(c, i, 20, s20);
     const vm = smaAt(v, i, 20), vs = sdAt(v, i, 20, vm);
     let mx = -Infinity; for (let k = Math.max(0, i - 59); k <= i; k++) mx = Math.max(mx, c[k]);
+    const obvSlope = i >= 10 ? (obv[i] - obv[i - 10]) / (Math.abs(obv[i - 10]) + Math.abs(obv[i]) + 1) : 0;
     rows.push([
       ret[i],
       Number.isFinite(s5) ? c[i] / s5 - 1 : 0,
@@ -697,13 +745,15 @@ function priceFeatures(bars) {
       i >= 5 ? Math.log(c[i] / c[i - 5]) : 0,
       i >= 20 ? Math.log(c[i] / c[i - 20]) : 0,
       c[i] / mx - 1,
+      (stoch[i] - 50) / 50,
+      clamp(obvSlope, -1, 1),
     ]);
   }
   return { rows, ret, rsi };
 }
 
 const g1 = (v) => clamp(v, -1, 1);
-/* 모델 입력용 4개 요약 피처 */
+/* 모델 입력용 4개 요약 재무 피처 */
 function fundColumns() {
   return [
     g1((S.fRevG / 30 + S.fEpsG / 40) / 2),
@@ -712,7 +762,7 @@ function fundColumns() {
     g1((S.fRoe / 20 - S.fDebt / 150) / 2),
   ];
 }
-/* 예측 블렌딩용 9개 세부 신호 */
+/* 예측 블렌딩용 9개 세부 재무 신호 */
 function fundSignals() {
   return [
     g1(S.fRevG / 30), g1(S.fEpsG / 40), g1(S.fMargin / 25),
@@ -721,10 +771,81 @@ function fundSignals() {
   ];
 }
 
-function buildMatrix(bars) {
+/* ============ 12개 영역: 거시·글로벌·섹터 보조 데이터 ============ */
+const SECTOR_ETF = {
+  technology: "XLK", "financial services": "XLF", healthcare: "XLV",
+  "consumer cyclical": "XLY", "consumer defensive": "XLP", energy: "XLE",
+  industrials: "XLI", "basic materials": "XLB", "communication services": "XLC",
+  utilities: "XLU", "real estate": "XLRE",
+};
+function fxSymbol(symbol) { return /\.(KS|KQ)$/i.test(symbol) ? "KRW=X" : "DX-Y.NYB"; }
+
+async function fetchAuxSeries(symbol, sector) {
+  const map = { vix: "^VIX", tnx: "^TNX", fx: fxSymbol(symbol), oil: "CL=F", ixic: "^IXIC" };
+  const etf = SECTOR_ETF[String(sector || "").toLowerCase()] || null;
+  const keys = Object.keys(map);
+  const jobs = keys.map(async (k) => {
+    try { return [k, await fetchHistory(map[k], 2)]; } catch (e) { return [k, null]; }
+  });
+  if (etf) jobs.push((async () => { try { return ["sector", await fetchHistory(etf, 2)]; } catch (e) { return ["sector", null]; } })());
+  const out = { etf };
+  (await Promise.all(jobs)).forEach(([k, v]) => { out[k] = v; });
+  return out;
+}
+
+function alignSeries(bars, series) {
+  if (!series || !series.length) return null;
+  const out = new Array(bars.length).fill(null);
+  let j = 0;
+  for (let i = 0; i < bars.length; i++) {
+    const t = bars[i].t;
+    while (j + 1 < series.length && series[j + 1].t <= t) j++;
+    if (series[j] && series[j].t <= t) out[i] = series[j].c;
+  }
+  return out;
+}
+function momOf(a, i, n, scale) {
+  if (!a || i < n || a[i] == null || a[i - n] == null || a[i - n] === 0) return 0;
+  return clamp(Math.log(a[i] / a[i - n]) * (scale || 1), -3, 3);
+}
+
+function auxColumns(bars, aux, mktBars) {
+  const A = aux || {};
+  const vix = alignSeries(bars, A.vix), tnx = alignSeries(bars, A.tnx), fx = alignSeries(bars, A.fx);
+  const oil = alignSeries(bars, A.oil), ixic = alignSeries(bars, A.ixic), sec = alignSeries(bars, A.sector);
+  const gspc = alignSeries(bars, mktBars);
+  const cols = [];
+  for (let i = 0; i < bars.length; i++) {
+    let vixZ = 0;
+    if (vix && vix[i] != null) {
+      const win = [];
+      for (let k = Math.max(0, i - 59); k <= i; k++) if (vix[k] != null) win.push(vix[k]);
+      if (win.length > 5) {
+        const m = win.reduce((a, b) => a + b, 0) / win.length;
+        const sd = Math.sqrt(win.reduce((a, b) => a + (b - m) ** 2, 0) / win.length);
+        vixZ = sd > 0 ? clamp((vix[i] - m) / sd, -3, 3) : 0;
+      }
+    }
+    const tnxMom = (tnx && i >= 20 && tnx[i] != null && tnx[i - 20] != null) ? clamp((tnx[i] - tnx[i - 20]), -2, 2) : 0;
+    cols.push([
+      vixZ,
+      momOf(vix, i, 5, 3),
+      tnxMom,
+      momOf(fx, i, 20, 5),
+      momOf(oil, i, 20, 3),
+      momOf(gspc, i, 20, 5),
+      momOf(ixic, i, 20, 5),
+      momOf(sec, i, 20, 5),
+    ]);
+  }
+  return cols;
+}
+
+function buildMatrix(bars, auxCols) {
   const { rows, ret, rsi } = priceFeatures(bars);
   const fc = fundColumns();
-  const M = rows.map((r) => r.concat(fc));
+  const zero = new Array(NF_AUX).fill(0);
+  const M = rows.map((r, i) => r.concat(fc, (auxCols && auxCols[i]) ? auxCols[i] : zero));
   return { M, ret, rsi, n: bars.length };
 }
 
@@ -783,7 +904,7 @@ function autoTuneAll(bars, mktBars) {
   o.seqLen = Math.round(clamp(30 - 12 * (volNorm - 0.4) + 10 * Math.abs(st.acf1), 16, 48));
   reasons.push(`시퀀스 ${o.seqLen}일 ← 연변동성 ${(st.annVol * 100).toFixed(1)}%, 수익률 자기상관 ${st.acf1.toFixed(3)}`);
 
-  o.units = Math.round(clamp(24 + 28 * (1 - clamp(volNorm, 0, 1)) + 12 * Math.abs(st.acf1), 16, 56) / 4) * 4;
+  o.units = Math.round(clamp(20 + 20 * (1 - clamp(volNorm, 0, 1)) + 8 * Math.abs(st.acf1), 16, 40) / 4) * 4;
   reasons.push(`LSTM 유닛 ${o.units} ← 신호 대비 잡음 비율(변동성 역수)`);
 
   o.layers = volNorm < 0.45 && Math.abs(st.acf1) > 0.04 && bars.length > 900 ? 2 : 1;
@@ -795,10 +916,10 @@ function autoTuneAll(bars, mktBars) {
   o.lrExp = +clamp(-2.4 - 0.5 * (volNorm - 0.5), -3.6, -2.1).toFixed(2);
   reasons.push(`학습률 ${Math.pow(10, o.lrExp).toFixed(4)} ← 변동성·샘플 수 기반 안정 구간`);
 
-  o.epochs = Math.round(clamp(28 + 34 * (1 - clamp(volNorm, 0, 1)), 20, 60) / 5) * 5;
+  o.epochs = Math.round(clamp(22 + 26 * (1 - clamp(volNorm, 0, 1)), 15, 45) / 5) * 5;
   reasons.push(`에폭 ${o.epochs} ← 과적합 방지 상한 적용`);
 
-  o.batch = bars.length > 1500 ? 48 : 32;
+  o.batch = 64;
   o.valSplit = 0.15;
   o.years = clamp(Math.ceil(bars.length / 252), 2, 10);
   reasons.push(`배치 ${o.batch} · 검증 ${(o.valSplit * 100).toFixed(0)}% · 기간 ${o.years}년`);
@@ -811,6 +932,7 @@ function autoTuneAll(bars, mktBars) {
   o.volW = 0.2;
   o.fundW = +clamp(0.20 + 0.25 * (1 - clamp(volNorm, 0, 1)), 0.15, 0.5).toFixed(2);
   o.mktW = +clamp(Math.abs(st.mktCorr), 0.05, 0.6).toFixed(2);
+  o.newsW = 0.2;
   reasons.push(`추세 ${o.trendW} / 회귀 ${o.revW} ← 자기상관 ${st.acf1 >= 0 ? "양(+)" : "음(-)"}, 60일 추세 ${(st.trend * 100).toFixed(1)}%`);
   reasons.push(`시장 동조 ${o.mktW} ← 지수 상관계수 ${st.mktCorr.toFixed(2)}`);
 
@@ -836,20 +958,25 @@ function autoTuneAll(bars, mktBars) {
 /* =====================================================================
    MODEL — LSTM (Keras 계열 아키텍처를 tf.js로 구현)
    ===================================================================== */
-function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd) {
+function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
   const nf = Ms[0].length;
-  const count = Math.max(0, tTo - tFrom + 1);
+  const step = Math.max(1, Math.round(stride || 1));
+  const idx = [];
+  for (let t = tFrom; t <= tTo; t += step) idx.push(t);
+  if (idx.length && idx[idx.length - 1] !== tTo) idx.push(tTo);   // 마지막 표본은 항상 포함
+  const count = idx.length;
   const X = new Float32Array(count * seqLen * nf);
   const Y = new Float32Array(count);
   let p = 0;
-  for (let t = tFrom; t <= tTo; t++) {
+  for (let i = 0; i < count; i++) {
+    const t = idx[i];
     for (let k = 0; k < seqLen; k++) {
       const row = Ms[t - seqLen + 1 + k];
       for (let j = 0; j < nf; j++) X[p++] = row[j];
     }
-    Y[t - tFrom] = rets[t + 1] / retStd;
+    Y[i] = rets[t + 1] / retStd;
   }
-  return { X, Y, count, nf };
+  return { X, Y, count, nf, idx };
 }
 
 async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
@@ -858,7 +985,9 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
     for (let t = tFrom; t <= tTo; t++) { s += rets[t + 1] ** 2; c++; }
     return Math.sqrt(s / c) || 0.01;
   })();
-  const seq = makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd);
+  const span = tTo - tFrom + 1;
+  const stride = cfg.stride || (span > 500 ? 2 : 1);
+  const seq = makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride);
   const valCount = Math.max(8, Math.round(seq.count * cfg.valSplit));
   const trainCount = seq.count - valCount;
   if (trainCount < 30) throw new Error("학습 샘플 부족 (" + trainCount + "개) — 기간을 늘리세요");
@@ -906,7 +1035,7 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
         else sinceBest++;
         onEpoch(ep + 1, cfg.epochs, logs.loss, v);
         if (sinceBest >= patience) { model.stopTraining = true; }
-        await tf.nextFrame();
+        if ((ep + 1) % 3 === 0) await tf.nextFrame();
       },
     },
   });
@@ -917,7 +1046,7 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
   let mapeSum = 0, dirHit = 0, dirTot = 0, absErrSum = 0, baseSum = 0;
   const resid = [];
   for (let i = 0; i < valCount; i++) {
-    const tIdx = tFrom + trainCount + i;
+    const tIdx = seq.idx[trainCount + i];
     const rHat = preds[i] * retStd;
     const rAct = rets[tIdx + 1];
     const pPrev = rets._closes[tIdx];
@@ -939,7 +1068,7 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
     dirAcc: dirTot ? dirHit / dirTot : 0,
     valLoss: bestVal,
     residSd,
-    trainCount, valCount, nParams, secs, retStd,
+    trainCount, valCount, nParams, secs, retStd, stride,
     epochsRun: hist.history.loss.length,
   };
   xs.dispose(); ys.dispose(); xv.dispose(); yv.dispose();
@@ -948,8 +1077,10 @@ async function trainModel(Ms, rets, seqLen, tFrom, tTo, cfg, onEpoch) {
 
 /* ---- 미래 경로 예측 ---- */
 function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
-  const { fundScore, mktDaily, avgVol } = extra;
-  let ext = bars.slice(-260).map((b) => ({ ...b }));
+  const { fundScore, mktDaily, avgVol, auxCols, newsScore } = extra;
+  let ext = bars.slice(-140).map((b) => ({ ...b }));
+  let extAux = auxCols ? auxCols.slice(-140) : null;
+  const tailAux = auxCols && auxCols.length ? auxCols[auxCols.length - 1] : null;
   const out = { dates: [], path: [], lo: [], hi: [], returns: [] };
   const dates = [];
   let d = new Date(bars[bars.length - 1].date);
@@ -961,11 +1092,12 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   const lastReal = bars[bars.length - 1].c;
   let price = lastReal;
   const sigma = Math.max(1e-4, retStd);
-  const wsum = Math.max(1e-6, cfg.trendW + cfg.revW + cfg.momW + cfg.volW + cfg.fundW + cfg.mktW);
+  const newsW = nz(cfg.newsW, 0.2);
+  const wsum = Math.max(1e-6, cfg.trendW + cfg.revW + cfg.momW + cfg.volW + cfg.fundW + cfg.mktW + newsW);
 
   for (let s = 1; s <= h; s++) {
-    if (ext.length > 300) ext = ext.slice(-200);
-    const { M, ret } = buildMatrix(ext);
+    if (ext.length > 190) { ext = ext.slice(-140); if (extAux) extAux = extAux.slice(-140); }
+    const { M, ret } = buildMatrix(ext, extAux);
     const Ms = applyScaler(M, sc);
     const n = Ms.length;
     const win = Ms.slice(n - seqLen, n);
@@ -991,9 +1123,10 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     const volSig = 0.0008 * volZ * Math.sign(r5 || 1);        // 거래량 급증 방향
     const fundSig = 0.0008 * fundScore;                       // 재무 스코어
     const mktSig = 0.5 * mktDaily;                            // 시장 동조
+    const newsSig = 0.0010 * nz(newsScore, 0);                // 뉴스·공시 감성(수동)
 
     let r = (cfg.trendW * rModel + cfg.revW * revSig + cfg.momW * momSig +
-             cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig) / wsum;
+             cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig + newsW * newsSig) / wsum;
     r *= Math.pow(cfg.damping, s);
     r = clamp(r, -cfg.capSigma * sigma, cfg.capSigma * sigma);
     if (!Number.isFinite(r)) r = 0;
@@ -1006,6 +1139,7 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     out.lo.push(price * Math.exp(-cfg.zBand * cumSd));
     out.hi.push(price * Math.exp(cfg.zBand * cumSd));
     ext.push({ t: dates[s - 1].getTime(), date: dates[s - 1], o: price, h: price, l: price, c: price, v: vm || avgVol });
+    if (extAux && tailAux) extAux.push(tailAux);
   }
   return out;
 }
@@ -1175,18 +1309,85 @@ $("chart").addEventListener("mousemove", (e) => {
 });
 $("chart").addEventListener("mouseleave", () => $("tip").classList.remove("on"));
 
+function updateRamPill() {
+  const el = $("pillRam");
+  if (!el) return;
+  const m = performance && performance.memory;
+  if (m) {
+    el.innerHTML = `RAM <b>${(m.usedJSHeapSize / 1048576).toFixed(0)}MB</b>`;
+    el.title = `JS 힙 ${(m.usedJSHeapSize / 1048576).toFixed(1)}MB / 상한 ${(m.jsHeapSizeLimit / 1048576).toFixed(0)}MB`;
+  } else {
+    el.innerHTML = `RAM <b>${tf.memory().numTensors}텐서</b>`;
+    el.title = "브라우저가 힙 사용량을 숨김 — 활성 텐서 수 표시";
+  }
+}
+
+/* =====================================================================
+   12개 영역 상태 그리드
+   ===================================================================== */
+const AREAS = [
+  { n: "01", t: "주가·거래량", s: "가격과 차트" },
+  { n: "02", t: "기업 재무", s: "실적과 재무제표" },
+  { n: "03", t: "기업 가치", s: "밸류에이션" },
+  { n: "04", t: "수급 데이터", s: "기관·외국인·개인" },
+  { n: "05", t: "거시경제", s: "금리·물가·환율" },
+  { n: "06", t: "산업·업종", s: "산업 성장과 경쟁" },
+  { n: "07", t: "뉴스·공시", s: "기업 관련 정보" },
+  { n: "08", t: "시장 심리", s: "투자자 심리" },
+  { n: "09", t: "파생상품", s: "선물·옵션·공매도" },
+  { n: "10", t: "기술적 지표", s: "추세와 모멘텀" },
+  { n: "11", t: "글로벌 시장", s: "해외 증시와 자금" },
+  { n: "12", t: "이벤트·일정", s: "실적·정책·주주환원" },
+];
+const AREA_STATUS = new Array(12).fill("off");
+const AREA_NOTE = [
+  "Yahoo 일봉 OHLCV", "Yahoo 연간 재무제표", "PER·PBR·ROE 계산", "거래량·OBV 압력 프록시(기관/외국인 무료 소스 없음)",
+  "^TNX·환율·WTI", "섹터 ETF 수익률", "수동 감성 슬라이더", "^VIX 수준·변화", "VIX 기반 변동성 기대(옵션 데이터 무료 소스 없음)",
+  "RSI·MACD·스토캐스틱·ATR·OBV", "나스닥·S&P500·섹터", "실적 발표일 입력 → 임박도",
+];
+function renderAreaGrid() {
+  const box = $("areaGrid");
+  if (!box) return;
+  box.innerHTML = AREAS.map((a, i) => {
+    const st = AREA_STATUS[i];
+    return `<div class="area" title="${AREA_NOTE[i]}">
+      <span class="dot ${st}"></span>
+      <span><span class="nm2">${a.t}</span><span class="sb">${a.s}</span></span>
+    </div>`;
+  }).join("");
+  const autoN = AREA_STATUS.filter((x) => x === "auto").length;
+  $("tagAreas").textContent = `${autoN}/12 자동`;
+}
+function updateAreaGrid(aux, mkt, fundRes, symbol) {
+  const hasFund = fundRes && fundRes.status === "fulfilled" && fundRes.value && fundRes.value.count > 0;
+  AREA_STATUS[0] = "auto";
+  AREA_STATUS[1] = hasFund ? "auto" : "proxy";
+  AREA_STATUS[2] = Number.isFinite(S.fPer) && Number.isFinite(S.fPbr) ? "auto" : "proxy";
+  AREA_STATUS[3] = "proxy";
+  AREA_STATUS[4] = (aux && aux.tnx && aux.fx) ? "auto" : "proxy";
+  AREA_STATUS[5] = (aux && aux.sector) ? "auto" : "proxy";
+  AREA_STATUS[6] = S.newsSent ? "manual" : "manual";
+  AREA_STATUS[7] = (aux && aux.vix) ? "auto" : "proxy";
+  AREA_STATUS[8] = (aux && aux.vix) ? "proxy" : "off";
+  AREA_STATUS[9] = "auto";
+  AREA_STATUS[10] = (aux && aux.ixic && mkt) ? "auto" : "proxy";
+  AREA_STATUS[11] = $("earningsDate").value ? "manual" : "manual";
+  renderAreaGrid();
+}
+
 /* =====================================================================
    ORCHESTRATION
    ===================================================================== */
 let RUNNING = false;
 let CURRENT_SYMBOL = null;
 let CURRENT_NAME = "";
+let CURRENT_SECTOR = "";
 
 const cfgFromSettings = () => ({
   seqLen: Math.round(S.seqLen), units: Math.round(S.units), layers: Math.round(S.layers),
   dropout: S.dropout, lrExp: S.lrExp, epochs: Math.round(S.epochs), batch: Math.round(S.batch),
   years: S.years, valSplit: S.valSplit,
-  trendW: S.trendW, revW: S.revW, momW: S.momW, volW: S.volW, fundW: S.fundW, mktW: S.mktW,
+  trendW: S.trendW, revW: S.revW, momW: S.momW, volW: S.volW, fundW: S.fundW, mktW: S.mktW, newsW: S.newsW,
   damping: S.damping, zBand: S.zBand, uncert: S.uncert, capSigma: S.capSigma,
 });
 
@@ -1202,11 +1403,17 @@ async function resolveAndLoad(q) {
   const tries = [];
   const up = q.trim();
   if (looksKoreanCode(up)) { tries.push(up + ".KS", up + ".KQ", up); }
-  else if (/^[A-Za-z0-9.\-^=]{1,12}$/.test(up)) { tries.push(up.toUpperCase()); }
+  else if (/^[A-Za-z0-9.\-^=]{1,12}$/.test(up)) {
+    tries.push(up.toUpperCase());
+    try {
+      const meta = await searchSymbols(up);
+      if (meta.length) { CURRENT_NAME = meta[0].name; CURRENT_SECTOR = meta[0].sector || ""; }
+    } catch (e) { /* 섹터 없이 진행 */ }
+  }
   else {
     log(`종목명 검색: "${up}"`, "mut");
     const found = await searchSymbols(up);
-    if (found.length) { tries.push(found[0].symbol); CURRENT_NAME = found[0].name; log(`→ ${found[0].symbol} (${found[0].name})`, "ok"); }
+    if (found.length) { tries.push(found[0].symbol); CURRENT_NAME = found[0].name; CURRENT_SECTOR = found[0].sector || ""; log(`→ ${found[0].symbol} (${found[0].name})`, "ok"); }
   }
   let lastErr = null;
   for (const s of tries) {
@@ -1261,12 +1468,13 @@ async function runPrediction() {
     if (h > 260) throw new Error("목표일이 너무 멉니다 (영업일 " + h + "일). 1년 이내로 선택하세요.");
     log(`목표일 ${tDate.toLocaleDateString("ko-KR")} · 예측 구간 <b>${h}영업일</b> (주말 제외, 공휴일 미반영)`);
 
-    // 3) 시장 지수 + 실제 재무제표 (둘 다 키 불필요, 병렬 수집)
+    // 3) 시장 지수 + 재무제표 + 12개 영역 보조 데이터 (모두 키 불필요, 병렬 수집)
     const wantFund = auto || $("fundHint").dataset.auto === "1";
-    log("시장 지수 · 재무제표 수집…", "mut");
-    const [mktRes, fundRes] = await Promise.allSettled([
+    log("시장 지수 · 재무제표 · 거시/글로벌 데이터 수집…", "mut");
+    const [mktRes, fundRes, auxRes] = await Promise.allSettled([
       S.mktW > 0.01 ? fetchMarketProxy() : Promise.resolve(null),
       wantFund ? fetchFundamentalsKeyless(symbol, lastBar.c) : Promise.resolve(null),
+      fetchAuxSeries(symbol, CURRENT_SECTOR),
     ]);
     const mkt = mktRes.status === "fulfilled" ? mktRes.value : null;
     if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
@@ -1280,6 +1488,25 @@ async function runPrediction() {
     }
     const beta = betaVsMarket(bars, mkt ? mkt.bars : null);
     if (beta !== null) { S.fBeta = +beta.toFixed(2); syncSlidersToUI(); }
+
+    // 12개 영역 보조 데이터 → 피처 열
+    const aux = auxRes.status === "fulfilled" ? auxRes.value : null;
+    const auxCols = auxColumns(bars, aux, mkt ? mkt.bars : null);
+    const auxOk = ["vix", "tnx", "fx", "oil", "ixic", "sector"].filter((k) => aux && aux[k]);
+    log(`거시·글로벌·섹터 데이터 ${auxOk.length}종 연결${aux && aux.etf ? " (" + aux.etf + ")" : ""}`, auxOk.length ? "ok" : "warn");
+    if (auxOk.length) log("· " + auxOk.map((k) => AUX_LABELS[k] || k).join(" · "), "mut");
+    updateAreaGrid(aux, mkt, fundRes, symbol);
+
+    // 이벤트·일정: 실적 발표 임박 → 불확실성 확대
+    const eStr = $("earningsDate").value;
+    if (eStr) {
+      const ed = new Date(eStr + "T00:00:00");
+      const gap = Math.abs(tradingDays(lastBar.date, ed));
+      if (gap <= 10) {
+        S._earnBoost = 1.35;
+        log(`실적 발표 ${gap}영업일 전 → 불확실성 구간 ×1.35`, "warn");
+      } else { S._earnBoost = 1; }
+    } else { S._earnBoost = 1; }
 
     // 4) auto tune
     if (auto) {
@@ -1302,36 +1529,66 @@ async function runPrediction() {
     $("progBar").style.width = "8%";
 
     // 5) features + scaler
-    const { M, ret } = buildMatrix(bars);
-    ret._closes = bars.map((b) => b.c);
     const W = Math.min(bars.length, Math.round(cfg.years * 252), 760);
     const startIdx = Math.max(60, bars.length - W);
-    const tFrom = startIdx + cfg.seqLen;
-    const tTo = bars.length - 2;
+    const workStart = Math.max(0, startIdx - 80);            // 지표 워밍업만 남기고 잘라 메모리 절약
+    const wb = bars.slice(workStart);
+    const { M, ret } = buildMatrix(wb, auxCols ? auxCols.slice(workStart) : null);
+    ret._closes = wb.map((b) => b.c);
+    const off = workStart;
+    const tFrom = (startIdx - off) + cfg.seqLen;
+    const tTo = wb.length - 2;
     if (tTo - tFrom < 60) throw new Error("학습 구간이 부족합니다. 데이터 기간을 늘리세요.");
     const valCount = Math.max(8, Math.round((tTo - tFrom + 1) * cfg.valSplit));
-    const sc = fitScaler(M, startIdx, tTo + 1 - valCount);
-    const Ms = applyScaler(M, sc);
-    log(`피처 ${M[0].length}개 × 시퀀스 ${cfg.seqLen} · 학습 구간 ${new Date(bars[startIdx].date).toLocaleDateString("ko-KR")} ~`);
+    const sc = fitScaler(M, startIdx - off, tTo + 1 - valCount);
+    let Ms = applyScaler(M, sc);
+    log(`피처 ${M[0].length}개 × 시퀀스 ${cfg.seqLen} · 배치 ${cfg.batch} · 학습 구간 ${new Date(bars[startIdx].date).toLocaleDateString("ko-KR")} ~`);
 
-    // 6) train
-    const { model, metrics } = await trainModel(Ms, ret, cfg.seqLen, tFrom, tTo, cfg, (ep, tot, loss, vloss) => {
-      const p = 8 + (ep / tot) * 84;
-      $("progBar").style.width = p.toFixed(1) + "%";
-      if (ep % Math.max(1, Math.round(tot / 8)) === 0 || ep === tot)
-        $("runHint").textContent = `에폭 ${ep}/${tot} · loss ${loss.toFixed(5)} · val ${vloss.toFixed(5)}`;
-    });
-    log(`학습 완료 · ${metrics.epochsRun}에폭 · ${metrics.secs.toFixed(1)}초 · 파라미터 ${metrics.nParams.toLocaleString()}`, "ok");
+    // 6) train (앙상블 옵션 시 2개 모델 평균)
+    const ensOn = localStorage.getItem("sf_ensemble") === "1";
+    const nModels = ensOn ? 2 : 1;
+    let metrics = null;
+    const paths = [];
+    for (let mi = 0; mi < nModels; mi++) {
+      const { model, metrics: mm } = await trainModel(Ms, ret, cfg.seqLen, tFrom, tTo, cfg, (ep, tot, loss, vloss) => {
+        const base = mi * 50;
+        const p = 8 + (base + (ep / tot) * 44) / nModels * 2;
+        $("progBar").style.width = clamp(p, 8, 92).toFixed(1) + "%";
+        if (ep % Math.max(1, Math.round(tot / 8)) === 0 || ep === tot)
+          $("runHint").textContent = `${nModels > 1 ? "모델 " + (mi + 1) + "/2 · " : ""}에폭 ${ep}/${tot} · loss ${loss.toFixed(5)} · val ${vloss.toFixed(5)}`;
+      });
+      if (!metrics) metrics = mm;
+      const mktDaily = mkt && mkt.bars.length > 21
+        ? Math.log(mkt.bars[mkt.bars.length - 1].c / mkt.bars[mkt.bars.length - 21].c) / 20 : 0;
+      const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
+      paths.push(forecastPath(model, bars, sc, cfg, h, mm.retStd, {
+        fundScore: fundScoreFromWeights(), mktDaily, avgVol,
+        auxCols, newsScore: S.newsSent,
+      }));
+      model.dispose();
+      if (nModels > 1) log(`모델 ${mi + 1}/2 학습 완료 · ${mm.secs.toFixed(1)}초`, "mut");
+    }
+    Ms = null;                                               // 학습 후 행렬 해제 (GC)
+    log(`학습 완료 · ${metrics.epochsRun}에폭 · ${metrics.secs.toFixed(1)}초 · 표본 ${metrics.trainCount}${metrics.stride > 1 ? "(스트라이드 " + metrics.stride + ")" : ""} · 파라미터 ${metrics.nParams.toLocaleString()}`, "ok");
     $("progBar").style.width = "94%";
 
-    // 7) forecast
-    const mktDaily = mkt && mkt.bars.length > 21
-      ? Math.log(mkt.bars[mkt.bars.length - 1].c / mkt.bars[mkt.bars.length - 21].c) / 20 : 0;
-    const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
-    const fc = forecastPath(model, bars, sc, cfg, h, metrics.retStd, {
-      fundScore: fundScoreFromWeights(), mktDaily, avgVol,
-    });
-    model.dispose();
+    // 7) 예측 경로 (앙상블이면 평균)
+    let fc = paths[0];
+    if (paths.length > 1) {
+      const avg = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+      fc = {
+        dates: paths[0].dates,
+        path: paths[0].path.map((_, i) => avg(paths.map((p) => p.path[i]))),
+        lo: paths[0].lo.map((_, i) => avg(paths.map((p) => p.lo[i]))),
+        hi: paths[0].hi.map((_, i) => avg(paths.map((p) => p.hi[i]))),
+        returns: paths[0].returns,
+      };
+    }
+    if (S._earnBoost && S._earnBoost !== 1) {
+      const mid = fc.path[fc.path.length - 1];
+      fc.lo = fc.lo.map((v, i) => mid - (mid - v) * S._earnBoost);
+      fc.hi = fc.hi.map((v, i) => mid + (v - mid) * S._earnBoost);
+    }
 
     // 8) chart data
     const histN = Math.min(180, bars.length);
@@ -1379,6 +1636,8 @@ async function runPrediction() {
     if (metrics.dirAcc > 0.6) log(`⚠ 방향 적중률 ${dirTxt} — 검증 구간이 짧으면 우연히 높게 나올 수 있습니다.`, "warn");
     log(`예측 완료 · ${fmtPrice(lastPrice)} → <b>${fmtPrice(predPrice)}</b> (${fmtPct(chg)})`, "ok");
     log(`검증 MAPE ${(metrics.mape * 100).toFixed(2)}% · 방향 ${dirTxt}`, "mut");
+    if (aux) Object.keys(aux).forEach((k) => { if (Array.isArray(aux[k])) aux[k] = null; });  // 보조 시세 해제
+    updateRamPill();
     $("logTag").textContent = "done";
     $("progBar").style.width = "100%";
     $("runHint").textContent = `완료 · ${metrics.secs.toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
@@ -1486,16 +1745,41 @@ function init() {
   $("btnRun").addEventListener("click", runPrediction);
   $("btnFund").addEventListener("click", loadFundamentals);
 
+  // 메모리 절약: GPU 텍스처 즉시 해제
+  try { tf.env().set("WEBGL_DELETE_TEXTURE_THRESHOLD", 0); } catch (e) {}
   tf.ready().then(() => {
     $("pillBackend").innerHTML = `backend <b>${tf.getBackend()}</b>`;
-    log(`TensorFlow.js ${tf.version.tfjs} · backend ${tf.getBackend()}`, "ok");
+    log(`TensorFlow.js ${tf.version.tfjs} · backend ${tf.getBackend()} · 메모리 절약 모드`, "ok");
+    updateRamPill();
   });
 
   $("footBuild").textContent = "build " + new Date().toISOString().slice(0, 10);
   const p = new URLSearchParams(location.search);
   if (p.get("fast") === "1") { S.epochs = 4; S.units = 16; S.seqLen = 20; syncSlidersToUI(); $("autoTune").checked = false; applyAutoUI(); }
   $("q").value = p.get("ticker") || "005930";
-  setTimeout(() => runPrediction(), 600);
+
+  // 뉴스 감성 슬라이더
+  const ns = $("r_newsSent");
+  if (ns) {
+    ns.value = S.newsSent || 0;
+    $("v_newsSent").textContent = (S.newsSent || 0).toFixed(2);
+    ns.addEventListener("input", () => {
+      S.newsSent = parseFloat(ns.value);
+      $("v_newsSent").textContent = S.newsSent.toFixed(2);
+      saveSettings();
+    });
+  }
+  // 앙상블 토글
+  const ens = $("ensemble");
+  if (ens) {
+    ens.checked = localStorage.getItem("sf_ensemble") === "1";
+    ens.addEventListener("change", () => {
+      localStorage.setItem("sf_ensemble", ens.checked ? "1" : "0");
+      log(ens.checked ? "2-모델 앙상블 켜짐 (학습 2배)" : "앙상블 꺼짐", "mut");
+    });
+  }
+  renderAreaGrid();
+  log("종목과 목표일을 입력하고 <b>예측 실행</b>을 누르세요. (자동 실행하지 않습니다)", "mut");
 }
 document.addEventListener("DOMContentLoaded", init);
 </script>
