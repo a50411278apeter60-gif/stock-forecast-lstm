@@ -1843,6 +1843,11 @@ async function warmSymbol(q) {
     $("pillData").innerHTML = `data <b>${r.symbol}</b> · ${bars.length}봉 · 준비됨`;
     $("pillData").className = "pill ok";
     if (last && last.date instanceof Date) $("baseDate").value = last.date.toLocaleDateString("ko-KR");
+    if (last) {
+      const dstr = last.date instanceof Date ? last.date.toLocaleDateString("ko-KR") : String(last.date || "");
+      $("mLast").textContent = fmtPrice(last.c);
+      $("mLastD").textContent = `${dstr} 종가`;
+    }
     log(`데이터 미리 준비 중: ${r.symbol} · ${bars.length}봉`, "mut");
     const settled = await Promise.allSettled([
       withTimeout(fetchMarketProxy(r.symbol), 11000, null),
