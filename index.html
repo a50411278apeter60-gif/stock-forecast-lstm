@@ -244,7 +244,7 @@ table.diag td:last-child{text-align:right;font-family:var(--mono);color:var(--tx
         <div class="group">
           <div class="gname">실데이터 수집 · API 키 불필요</div>
           <button class="btn wide" id="btnFund" style="width:100%;margin-bottom:8px">재무제표 자동 수집</button>
-          <div class="hint" id="fundHint">네이버 금융 연간 재무제표(매출·영업이익률·순이익·ROE·부채비율·EPS·BPS·배당)와 Yahoo Finance를 함께 불러와 빈 항목을 서로 채웁니다. 키가 필요 없고, 자동 조정 모드가 켜져 있으면 종목을 불러올 때 자동으로도 채워집니다.</div>
+          <div class="hint" id="fundHint">네이버 금융 연간 재무제표와 Yahoo Finance 연간 재무제표를 동시에 불러와 빈 항목을 서로 채웁니다. 키가 필요 없고, 종목을 불러올 때 자동으로 채워집니다(자동 조정 모드와 무관). 직접 고친 값은 자동 수집이 덮어쓰지 않습니다.</div>
         </div>
       </div>
 
@@ -421,6 +421,7 @@ const FUND_FIELDS = [
 ];
 
 const S = {};
+let FUND_MANUAL = false;   // 사용자가 재무 항목을 직접 고쳤는지 (자동 수집이 덮어쓰지 않도록)
 function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem("sf_settings") || "{}"); } catch (e) {}
@@ -461,6 +462,7 @@ function renderFundInputs() {
     box.appendChild(d);
     d.querySelector("input").addEventListener("input", (e) => {
       S[c.id] = parseFloat(e.target.value) || 0;
+      FUND_MANUAL = true;
       saveSettings();
     });
   });
@@ -753,7 +755,7 @@ function applyPriceRatios(values, raw, lastClose) {
 }
 
 /* 마지막으로 성공한 재무제표는 만료 없이 보관 → 수집이 실패해도 빈칸이 생기지 않음 */
-const FUND_LAST_PREFIX = "sf_fund_last_v2_";
+const FUND_LAST_PREFIX = "sf_fund_last_v3_";
 function persistFundamentals(symbol, pack) {
   try {
     localStorage.setItem(FUND_LAST_PREFIX + symbol, JSON.stringify({
@@ -799,7 +801,10 @@ const NAVER_US_API = "https://api.stock.naver.com/stock/";
 
 function naverTargets(symbol, exchange) {
   const kr = /^(\d{6})\.(KS|KQ)$/.exec(symbol);
-  if (kr) return [NAVER_KR_API + kr[1] + "/finance/annual"];
+  if (kr) return [
+    NAVER_KR_API + kr[1] + "/finance/annual",
+    "https://api.stock.naver.com/stock/" + kr[1] + "/finance/annual",
+  ];
   const base = symbol.replace(/\..*$/, "").toUpperCase();
   const ex = String(exchange || "").toUpperCase();
   const suf = /NASDAQ|NMS|NAS/.test(ex) ? "O" : /NYSE|NYQ|NYS/.test(ex) ? "N" : "";
@@ -883,6 +888,28 @@ async function fetchFundamentalsNaver(symbol, lastClose, exchange) {
   throw new Error(lastErr && lastErr.message ? lastErr.message : "네이버 수집 실패");
 }
 
+/* 첫 성공 결과가 나오면 바로 진행, 나머지는 짧게만 더 기다려 빈 항목을 보충 */
+async function settleGrace(promises, graceMs = 1500) {
+  const results = new Array(promises.length).fill(null);
+  let done = 0;
+  const wrapped = promises.map((p, i) => p.then(
+    (v) => { results[i] = { status: "fulfilled", value: v }; done++; return i; },
+    (e) => { results[i] = { status: "rejected", reason: e }; done++; return i; }
+  ));
+  await new Promise((resolve) => {
+    let n = 0;
+    wrapped.forEach((w) => w.then(() => {
+      n++;
+      const okNow = results.some((r) => r && r.status === "fulfilled" && r.value && r.value.count);
+      if (okNow || n === promises.length) resolve();
+    }));
+  });
+  if (done < promises.length) {
+    await Promise.race([Promise.all(wrapped), new Promise((r) => setTimeout(r, graceMs))]);
+  }
+  return results;
+}
+
 /* ===== 두 소스를 병렬로 받아 빈 항목만 서로 채움 ===== */
 function mergeFundamentals(list, primaryFirst, lastClose) {
   const values = {};
@@ -902,7 +929,7 @@ function mergeFundamentals(list, primaryFirst, lastClose) {
 }
 
 async function fetchFundamentalsKeyless(symbol, lastClose, exchange) {
-  const ckey = "sf_fund_v2_" + symbol;
+  const ckey = "sf_fund_v3_" + symbol;
   const hit = cacheGet(ckey, 6 * 60 * 60 * 1000);
   if (hit && hit.values) {
     const v = applyPriceRatios(hit.values, hit.raw, lastClose);
@@ -911,14 +938,14 @@ async function fetchFundamentalsKeyless(symbol, lastClose, exchange) {
 
   const isKr = /^\d{6}\.(KS|KQ)$/.test(symbol);
   const multi = (async () => {
-    const settled = await Promise.allSettled([
+    const settled = await settleGrace([
       fetchFundamentalsNaver(symbol, lastClose, exchange),
       fetchFundamentalsYahoo(symbol, lastClose),
-    ]);
-    const ok = settled.map((r) => (r.status === "fulfilled" ? r.value : null));
+    ], 1500);
+    const ok = settled.map((r) => (r && r.status === "fulfilled" ? r.value : null));
     const merged = mergeFundamentals(ok, isKr ? [0, 1] : [1, 0], lastClose);
     if (!merged || !merged.count) {
-      const why = settled.filter((r) => r.status === "rejected").map((r) => r.reason && r.reason.message).filter(Boolean);
+      const why = settled.filter((r) => r && r.status === "rejected").map((r) => r.reason && r.reason.message).filter(Boolean);
       throw new Error(why.length ? why.join(" / ") : "재무제표 항목 없음");
     }
     const pack = { values: merged.values, raw: merged.raw, via: merged.via, asOf: merged.asOf, count: merged.count };
@@ -1860,7 +1887,7 @@ async function runPrediction() {
     log(`목표일 ${tDate.toLocaleDateString("ko-KR")} · 예측 구간 <b>${h}영업일</b> (주말 제외, 공휴일 미반영)`);
 
     // 3) 시장 지수 + 재무제표 + 12개 영역 보조 데이터 (모두 키 불필요, 병렬 수집)
-    const wantFund = auto || $("fundHint").dataset.auto === "1";
+    const wantFund = true;   // 회사 정보는 자동 조정 여부와 상관없이 항상 불러옴
     log("시장 지수 · 재무제표 · 거시/글로벌 데이터 수집…", "mut");
     const tData = Date.now();
     const [mktRes, fundRes, auxRes] = await Promise.allSettled([
@@ -1872,17 +1899,22 @@ async function runPrediction() {
     log(`데이터 수집 ${((Date.now() - tData) / 1000).toFixed(1)}초`, "mut");
     if (mkt) log(`시장 프록시 ${mkt.symbol} 연결`, "ok");
     if (fundRes.status === "fulfilled" && fundRes.value && fundRes.value.count) {
-      applyFundValues(fundRes.value.values);
-      if (fundRes.value.stale) {
-        log(`재무제표는 마지막 저장값 사용 (기준 ${fundRes.value.asOf}) · 최신값은 백그라운드에서 갱신 중`, "warn");
-        $("tagFund").textContent = "저장값";
+      const fv = fundRes.value;
+      const keepManual = FUND_MANUAL && !auto;
+      if (!keepManual) applyFundValues(fv.values);
+      $("tagFund").textContent = `${fv.count}개 항목`;
+      $("tagFund").title = `기준 ${fv.asOf} · ${fv.via}`;
+      if (fv.stale) {
+        log(`재무제표는 마지막 저장값 사용 (기준 ${fv.asOf}, ${fv.count}개 항목) · 최신값은 백그라운드에서 갱신 중`, "warn");
+      } else if (keepManual) {
+        log(`재무제표 ${fv.count}개 항목 수집됨 · 직접 입력값을 유지합니다(자동 반영은 '재무제표 자동 수집' 버튼)`, "mut");
       } else {
-        log(`실제 재무제표 ${fundRes.value.count}개 항목 반영 · 기준 ${fundRes.value.asOf} · via ${fundRes.value.via}`, "ok");
-        $("tagFund").textContent = "실데이터";
+        log(`실제 재무제표 ${fv.count}개 항목 반영 · 기준 ${fv.asOf} · via ${fv.via}`, "ok");
       }
-    } else if (wantFund) {
+    } else {
       const msg = fundRes.status === "rejected" ? fundRes.reason.message : "항목 없음";
-      log(`재무제표 자동 수집 실패(${msg}) — 입력값을 사용합니다.`, "warn");
+      log(`재무제표 수집 실패(${msg}) — 저장된 값도 없어 입력값을 사용합니다. '재무제표 자동 수집'을 다시 눌러 주세요.`, "warn");
+      $("tagFund").textContent = "수집 실패";
     }
     const beta = betaVsMarket(bars, mkt ? mkt.bars : null);
     if (beta !== null) { S.fBeta = +beta.toFixed(2); syncSlidersToUI(); }
@@ -2096,9 +2128,10 @@ async function warmSymbol(q) {
     ]);
     const pick = (x) => (x.status === "fulfilled" ? x.value : null);
     const mktV = pick(settled[0]), fundV = pick(settled[1]), auxV = pick(settled[2]);
-    if (fundV && fundV.count && $("autoTune").checked) {
-      applyFundValues(fundV.values);
-      $("tagFund").textContent = fundV.stale ? "저장값" : "실데이터";
+    if (fundV && fundV.count) {
+      if ($("autoTune").checked || !FUND_MANUAL) applyFundValues(fundV.values);
+      $("tagFund").textContent = `${fundV.count}개 항목`;
+      $("tagFund").title = `기준 ${fundV.asOf} · ${fundV.via}`;
       log(fundV.stale
         ? `재무제표 마지막 저장값 ${fundV.count}개 항목 사용 (기준 ${fundV.asOf})`
         : `재무제표 ${fundV.count}개 항목 준비 · 기준 ${fundV.asOf} · via ${fundV.via}`, fundV.stale ? "warn" : "ok");
@@ -2194,11 +2227,15 @@ async function loadFundamentals() {
     log(f.stale
       ? `마지막 저장값 ${n}개 항목 사용 (기준 ${f.asOf}) · 최신값은 백그라운드에서 갱신 중`
       : `실제 재무제표 ${n}개 항목 반영 (${sym}) · 기준 ${f.asOf} · via ${f.via}`, f.stale ? "warn" : "ok");
-    $("tagFund").textContent = f.stale ? "저장값" : "실데이터";
+    $("tagFund").textContent = `${f.count}개 항목`;
+    $("tagFund").title = `기준 ${f.asOf} · ${f.via}`;
+    $("btnFund").textContent = "재무제표 다시 불러오기";
     $("fundHint").dataset.auto = "1";
   } catch (e) {
     log("재무 데이터 실패: " + e.message + " · 저장된 값도 없어 직접 입력값을 사용합니다.", "warn");
-    $("tagFund").textContent = "수동 입력";
+    $("tagFund").textContent = "수집 실패";
+    $("tagFund").title = e.message || "";
+    $("btnFund").textContent = "재무제표 다시 시도";
   } finally {
     $("btnFund").disabled = false;
   }
