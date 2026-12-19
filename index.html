@@ -353,7 +353,29 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
+const BUILD = "2026-12-19.24";
 const $ = (id) => document.getElementById(id);
+// ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
+//    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
+//    배포 후에도 이전 버전(yClip 오류 등)이 그대로 뜨는 문제를 막는다.
+(function autoUpdate() {
+  try {
+    if (!/^https?:$/.test(location.protocol)) return;
+    fetch("version.txt?t=" + Date.now(), { cache: "no-store" })
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((t) => {
+        const v = (t || "").trim();
+        if (!v || v === BUILD) return;
+        const u = new URL(location.href);
+        if (u.searchParams.get("v") === v) return;                  // 이미 이 버전으로 열림 → 루프 방지
+        if (sessionStorage.getItem("sf_upd") === v) return;          // 한 버전당 한 번만
+        sessionStorage.setItem("sf_upd", v);
+        u.searchParams.set("v", v);
+        location.replace(u.toString());
+      })
+      .catch(() => {});
+  } catch (e) {}
+})();
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const nz = (v, d = 0) => (Number.isFinite(v) ? v : d);
 
@@ -2660,7 +2682,7 @@ function init() {
     updateRamPill();
   });
 
-  $("footBuild").textContent = "build " + new Date().toISOString().slice(0, 10);
+  $("footBuild").textContent = "build " + BUILD;
   const p = new URLSearchParams(location.search);
   if (p.get("fast") === "1") { S.epochs = 4; S.units = 16; S.seqLen = 20; syncSlidersToUI(); $("autoTune").checked = false; applyAutoUI(); }
   $("q").value = p.get("ticker") || "005930";
