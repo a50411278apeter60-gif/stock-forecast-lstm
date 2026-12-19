@@ -1931,6 +1931,11 @@ async function warmSymbol(q) {
     if (fundV && fundV.count && $("autoTune").checked) {
       applyFundValues(fundV.values);
       $("tagFund").textContent = fundV.stale ? "저장값" : "실데이터";
+      log(fundV.stale
+        ? `재무제표 마지막 저장값 ${fundV.count}개 항목 사용 (기준 ${fundV.asOf})`
+        : `재무제표 ${fundV.count}개 항목 준비 · 기준 ${fundV.asOf} · via ${fundV.via}`, fundV.stale ? "warn" : "ok");
+    } else if (!fundV) {
+      log("재무제표를 아직 받지 못했습니다 · 예측 실행 때 다시 시도합니다.", "warn");
     }
     updateAreaGrid(auxV, mktV, { status: fundV && fundV.count ? "fulfilled" : "rejected", value: fundV }, r.symbol);
     log(`데이터 준비 완료 · 예측 실행을 누르면 바로 학습합니다`, "ok");
