@@ -476,13 +476,19 @@ async function fetchJSONviaProxy(target) {
 }
 
 const YAHOO = "https://query1.finance.yahoo.com";
+const reviveBars = (v) => {
+  if (!Array.isArray(v)) return v;
+  return v.map((b) => (b && typeof b === "object" && "t" in b ? { ...b, date: new Date(b.t) } : b));
+};
 const cacheGet = (k, ttl) => {
   try {
-    const raw = localStorage.getItem(k);
+    const raw = localStorage.getItem(k.replace(/^/, ""));
     if (!raw) return null;
     const o = JSON.parse(raw);
     if (Date.now() - o.t > ttl) return null;
-    return o.v;
+    const v = reviveBars(o.v);
+    if (Array.isArray(v) && v.length && !(v[0].date instanceof Date && Number.isFinite(v[0].date.getTime()))) return null;
+    return v;
   } catch (e) { return null; }
 };
 const cacheSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify({ t: Date.now(), v })); } catch (e) {} };
@@ -595,7 +601,7 @@ function betaVsMarket(bars, mktBars) {
 }
 
 async function fetchHistory(symbol, years) {
-  const key = "sf_hist_" + symbol + "_" + years;
+  const key = "sf_hist_v2_" + symbol + "_" + years;
   const cached = cacheGet(key, 60 * 60 * 1000);
   if (cached) { log(`캐시 사용: ${symbol} (${cached.length}봉)`, "mut"); return cached; }
   const range = years >= 10 ? "10y" : Math.max(1, Math.ceil(years)) + "y";
@@ -1241,6 +1247,7 @@ async function runPrediction() {
       isDemo = true;
       log("⚠ 데모(합성) 데이터로 실행합니다 — 실제 시세가 아닙니다. 데이터 프록시가 막혔을 때의 시연용입니다.", "warn");
     }
+    bars = reviveBars(bars);
     CURRENT_SYMBOL = symbol;
     $("pillData").innerHTML = `data <b>${symbol}</b> · ${bars.length}봉${isDemo ? " · DEMO" : ""}`;
     $("pillData").className = "pill " + (isDemo ? "warn" : "");
