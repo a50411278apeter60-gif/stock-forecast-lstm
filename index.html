@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.40";
+const BUILD = "2026-12-20.41";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1565,7 +1565,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch) {
   let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
   const patience = Math.max(3, Math.round(cfg.epochs * 0.12));
   const hist = await model.fit(xs, ys, {
-    epochs: cfg.epochs, batchSize: isNote ? Math.min(256, Math.max(cfg.batch, trainCount)) : cfg.batch, shuffle: true,
+    epochs: cfg.epochs, batchSize: isNote ? Math.min(128, Math.max(cfg.batch, 64)) : cfg.batch, shuffle: true,
     validationData: [xv, yv], verbose: 0,
     callbacks: {
       onEpochEnd: async (ep, logs) => {
@@ -2546,7 +2546,11 @@ async function runPrediction() {
     log(`메모리: 텐서 ${tf.memory().numTensors}개 · JS힙 ${(performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) : "?")}MB`, "mut");
     updateRamPill();
     setTimeout(updateRamPill, 1500);   // GC가 회수한 뒤 실제 사용량으로 갱신
-    setTimeout(() => { memTag("정리 후"); updateRamPill(); }, 4000);
+    setTimeout(() => {
+      // V8은 압력이 없으면 GC를 미룬다. 큰 버퍼를 하나씩 잠깐 만들어 회수시킨 뒤 실제 사용량을 읽는다.
+      try { for (let i = 0; i < 3; i++) { const junk = new Uint8Array(24 * 1024 * 1024); junk[0] = 1; } } catch (e) {}
+      memTag("정리 후"); updateRamPill();
+    }, 2500);
     $("logTag").textContent = "done";
     $("progBar").style.width = "100%";
     $("runHint").textContent = `완료 · ${metrics.secs.toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
