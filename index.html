@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.56";
+const BUILD = "2026-12-20.57";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2686,10 +2686,11 @@ async function runPrediction() {
     // 보조 시세는 PREP 캐시에 원본 그대로 남기고, 이번 실행의 지역 참조만 비운다.
     //  (예전에는 PREP에 넣은 "같은 객체"의 배열을 null로 지워서, 두 번째 실행부터
     //   보조 피처가 0으로 바뀌어 학습 결과가 달라졌다 → 재현성 위반)
-    const auxKeep = aux;
-    if (aux) { aux = Object.assign({}, aux); Object.keys(aux).forEach((k) => { if (Array.isArray(aux[k])) aux[k] = null; }); }
+    // 보조 시세는 PREP 캐시에 원본 그대로 남긴다.
+    //  (예전에는 PREP에 넣은 "같은 객체"의 배열을 null로 지워서, 두 번째 실행부터
+    //   보조 피처가 0으로 바뀌어 학습 결과가 달라졌다 → 재현성 위반)
     // 다음 실행을 즉시 시작할 수 있게 데이터를 기억해 둔다 (15분 유효)
-    try { PREP = { q: qkey, at: Date.now(), symbol, name: CURRENT_NAME, sector: CURRENT_SECTOR, bars, mkt, aux: auxKeep, fund: PREP.fund }; } catch (e) {}
+    try { PREP = { q: qkey, at: Date.now(), symbol, name: CURRENT_NAME, sector: CURRENT_SECTOR, bars, mkt, aux, fund: PREP.fund }; } catch (e) {}
     // ── 메모리 정리: 예측에 쓰고 남은 큰 참조를 끊는다 (모델·텐서는 이미 dispose)
     try {
       paths.length = 0; Ms = null; auxCols = null;
