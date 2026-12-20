@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.58";
+const BUILD = "2026-12-20.59";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1608,7 +1608,8 @@ self.onmessage = async (e) => {
         }
         const xt = tf.tensor3d(xb, [cnt, seqLen, nf]), yt = tf.tensor2d(yb, [cnt, 1]);
         const l = await model.trainOnBatch(xt, yt);
-        const lv = (Array.isArray(l) ? l[0] : l).dataSync()[0];
+        const raw = Array.isArray(l) ? l[0] : l;   // tfjs는 숫자를 돌려준다(버전에 따라 Scalar)
+        const lv = typeof raw === "number" ? raw : (raw && raw.dataSync ? raw.dataSync()[0] : Number(raw));
         xt.dispose(); yt.dispose();
         sum += lv * cnt; seen += cnt;
         self.postMessage({ type: "batch", b: b + 1, steps, ms: performance.now() - t0 });
