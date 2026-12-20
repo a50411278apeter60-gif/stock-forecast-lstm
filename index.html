@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.37";
+const BUILD = "2026-12-20.38";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1747,14 +1747,20 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   // 장기 예측: 모델 순환은 앞 hModel 스텝까지만(속도·오차 관리), 이후는 통계 경로로 연장
   const hModel = Math.min(h, 120);
   const longDrift = (() => {
+    // 최근 추세를 '방향이 있는' 값으로 쓴다. 중위 일수익률은 0에 붙어 있어서
+    // 하락 추세 종목도 예측선이 제자리에 머무는 원인이었다.
     const rs = [];
     for (let i = Math.max(1, bars.length - 500); i < bars.length; i++) {
       if (bars[i].c > 0 && bars[i - 1].c > 0) rs.push(Math.log(bars[i].c / bars[i - 1].c));
     }
     if (!rs.length) return 0;
-    rs.sort((a, b) => a - b);
-    const med = rs[Math.floor(rs.length / 2)];
-    return clamp(med, -0.0008, 0.0008);      // 연 ±22% 상한 (장기 외삽 폭주 방지)
+    const meanOf = (n) => {
+      const t = rs.slice(-n);
+      return t.length ? t.reduce((a, b) => a + b, 0) / t.length : 0;
+    };
+    const m20 = meanOf(20), m60 = meanOf(60), m250 = meanOf(250);
+    const trend = 0.5 * m20 + 0.3 * m60 + 0.2 * m250;   // 단기·중기·장기 추세 혼합
+    return clamp(trend * 0.55, -0.0025, 0.0025);        // 하루 ±0.25%까지만 외삽 (폭주 방지)
   })();
 
   for (let s = 1; s <= h; s++) {
