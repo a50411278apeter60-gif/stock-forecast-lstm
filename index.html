@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.28";
+const BUILD = "2026-12-20.29";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1442,10 +1442,11 @@ function buildModel(arch, cfg, seqLen, nf) {
   //                compile(loss='mse', optimizer='rmsprop')
   //     원본은 종가 1개만 넣지만, 이 앱은 12개 영역 피처를 그대로 넣는다(입력 차원만 다름).
   if (a === "main39") {
-    model.add(tf.layers.lstm({ units: 30, returnSequences: true, inputShape: [seqLen, nf], kernelInitializer: "glorotUniform" }));
-    model.add(tf.layers.lstm({ units: 64, returnSequences: false, kernelInitializer: "glorotUniform" }));
-    model.add(tf.layers.dense({ units: 1, activation: "linear" }));
-    return model;
+    const net = tf.sequential();
+    net.add(tf.layers.lstm({ units: 30, returnSequences: true, inputShape: [seqLen, nf], kernelInitializer: "glorotUniform" }));
+    net.add(tf.layers.lstm({ units: 64, returnSequences: false, kernelInitializer: "glorotUniform" }));
+    net.add(tf.layers.dense({ units: 1, activation: "linear" }));
+    return net;
   }
 
   // (1) LSTM + Dense 병렬 결합: 시계열 요약(LSTM)과 원시 창(Flatten→Dense)을 합쳐 학습
