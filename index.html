@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.54";
+const BUILD = "2026-12-20.55";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1585,11 +1585,6 @@ self.onmessage = async (e) => {
     let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
     const patience = Math.max(2, Math.round(cfg.epochs * 0.12));
     const steps = Math.max(1, Math.ceil(d.trainCount / d.bs));
-    if (DEBUG_MEM) {
-      let sa = 0; const da = prep.xs.dataSync(); for (let i = 0; i < da.length; i++) sa += da[i];
-      let sb = 0; const db = prep.ys.dataSync(); for (let i = 0; i < db.length; i++) sb += db[i];
-      log(`[dbg] xs합 ${sa.toFixed(3)} · ys합 ${sb.toFixed(6)} · rnd ${Math.random().toFixed(9)} ${Math.random().toFixed(9)}`, "mut");
-    }
     const hist = await model.fit(xs, ys, {
       epochs: cfg.epochs, batchSize: d.bs, shuffle: true, validationData: [xv, yv], verbose: 0,
       callbacks: {
@@ -1689,6 +1684,11 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
     });
     let lastB = t0;
     await yieldUI();                                    // '학습 중…' 버튼 상태를 먼저 화면에 그린다
+    if (DEBUG_MEM) {
+      let sa = 0; const da = prep.xs.dataSync(); for (let i = 0; i < da.length; i++) sa += da[i];
+      let sb = 0; const db = prep.ys.dataSync(); for (let i = 0; i < db.length; i++) sb += db[i];
+      log(`[dbg] xs 합 ${sa.toFixed(3)} · ys 합 ${sb.toFixed(6)} · rnd ${Math.random().toFixed(9)} ${Math.random().toFixed(9)}`, "mut");
+    }
     const hist = await model.fit(xs, ys, {
       epochs: cfg.epochs, batchSize: bs, shuffle: true,
       validationData: [xv, yv], verbose: 0,
