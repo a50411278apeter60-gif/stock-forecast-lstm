@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.46";
+const BUILD = "2026-12-20.47";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1552,48 +1552,153 @@ function disposePrep(prep) {
 // 타이머·스크롤·진행 표시가 계속 움직이게 한다 (랙 방지).
 const yieldUI = () => new Promise((r) => setTimeout(r, 0));
 
+/* ── 워커 학습 ─────────────────────────────────────────────────────────────
+   CPU 백엔드는 모든 계산을 메인 스레드에서 동기로 돌려서, 학습하는 동안 버튼·스크롤·
+   타이머가 전부 멈춘다(랙). 그래서 CPU일 때는 학습만 Web Worker로 넘기고, 끝나면
+   가중치만 받아와 메인 스레드에서 예측한다. 워커는 끝나면 즉시 종료해 램도 회수한다.
+   WebGL(GPU)이 있는 기기는 지금처럼 메인 스레드에서 바로 학습한다(빠름).
+   실패하면 기존 경로로 자동 복귀한다. */
+const TF_URL = (() => {
+  const el = document.querySelector('script[src*="tf.min.js"]');
+  return (el && el.src) || "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js";
+})();
+
+function trainWorkerSource() {
+  return `
+self.importScripts(${JSON.stringify(TF_URL)});
+const ARCH_LIST = ${JSON.stringify(ARCH_LIST)};
+${mulberry32.toString()}
+${hashSeed.toString()}
+${buildModel.toString()}
+self.onmessage = async (e) => {
+  const d = e.data;
+  try {
+    await tf.setBackend("cpu");
+    await tf.ready();
+    Math.random = mulberry32(hashSeed(d.seed));      // 같은 설정 → 같은 결과 (재현성)
+    const xs = tf.tensor3d(d.xs, d.xsShape), ys = tf.tensor2d(d.ys, d.ysShape);
+    const xv = tf.tensor3d(d.xv, d.xvShape), yv = tf.tensor2d(d.yv, d.yvShape);
+    const cfg = d.cfg;
+    const model = buildModel("main39", cfg, d.seqLen, d.nf);
+    model.compile({ optimizer: tf.train.rmsprop(Math.pow(10, cfg.lrExp)), loss: "meanSquaredError" });
+    const t0 = performance.now();
+    let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
+    const patience = Math.max(2, Math.round(cfg.epochs * 0.12));
+    const steps = Math.max(1, Math.ceil(d.trainCount / d.bs));
+    const hist = await model.fit(xs, ys, {
+      epochs: cfg.epochs, batchSize: d.bs, shuffle: true, validationData: [xv, yv], verbose: 0,
+      callbacks: {
+        onBatchEnd: async (b) => { self.postMessage({ type: "batch", b: b + 1, steps, ms: performance.now() - t0 }); },
+        onEpochEnd: async (ep, logs) => {
+          const v = logs.val_loss == null ? logs.loss : logs.val_loss;
+          if (v < bestVal - 1e-6) { bestVal = v; bestEpoch = ep + 1; sinceBest = 0; } else sinceBest++;
+          self.postMessage({ type: "epoch", ep: ep + 1, tot: cfg.epochs, loss: logs.loss, vloss: v });
+          if (sinceBest >= patience) model.stopTraining = true;
+        },
+      },
+    });
+    const ws = model.getWeights();
+    const weights = ws.map((t) => t.dataSync());
+    const shapes = ws.map((t) => t.shape);
+    self.postMessage({
+      type: "done", weights, shapes, bestVal, bestEpoch,
+      epochsRun, secs: (performance.now() - t0) / 1000,
+    }, weights.map((a) => a.buffer));
+  } catch (err) {
+    self.postMessage({ type: "error", message: String((err && err.message) || err) });
+  }
+};
+`;
+}
+
+async function fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch }) {
+  const url = URL.createObjectURL(new Blob([trainWorkerSource()], { type: "text/javascript" }));
+  const w = new Worker(url);
+  const xs = prep.xs.dataSync(), ys = prep.ys.dataSync();
+  const xv = prep.xv.dataSync(), yv = prep.yv.dataSync();
+  try {
+    return await new Promise((resolve, reject) => {
+      w.onerror = (ev) => reject(new Error((ev && ev.message) || "워커 오류"));
+      w.onmessage = (ev) => {
+        const m = ev.data || {};
+        if (m.type === "batch") { if (onBatch) onBatch(m.b, m.steps, m.ms); return; }
+        if (m.type === "epoch") { if (onEpoch) onEpoch(m.ep, m.tot, m.loss, m.vloss); return; }
+        if (m.type === "error") { reject(new Error(m.message)); return; }
+        if (m.type === "done") resolve(m);
+      };
+      w.postMessage({
+        xs, ys, xv, yv,
+        xsShape: prep.xs.shape, ysShape: prep.ys.shape,
+        xvShape: prep.xv.shape, yvShape: prep.yv.shape,
+        cfg, seqLen, nf, bs, trainCount, seed: RUN_SEED,
+      }, [xs.buffer, ys.buffer, xv.buffer, yv.buffer]);
+    });
+  } finally {
+    try { w.terminate(); } catch (e) {}     // 학습이 끝나면 워커 메모리(약 40MB)를 즉시 회수
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   const { xs, ys, xv, yv, retStd, trainCount, valCount, nf, idx: seqIdx, stride } = prep;
   const seq = { idx: seqIdx };
 
   const arch = cfg.arch || archOf();
-  const model = buildModel(arch, cfg, seqLen, nf);
   const isNote = arch === "main39";
-  model.compile({
-    optimizer: isNote ? tf.train.rmsprop(Math.pow(10, cfg.lrExp)) : tf.train.adam(Math.pow(10, cfg.lrExp)),
-    loss: cfg.lossFn || "meanSquaredError",   // mae 메트릭은 빼서 스텝당 계산을 줄인다
-  });
-
+  const model = buildModel(arch, cfg, seqLen, nf);
   const nParams = model.countParams();
-  const t0 = performance.now();
-  let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
-  const patience = Math.max(2, Math.round(cfg.epochs * 0.12));   // 개선이 멈추면 더 빨리 멈춘다 (검증 손실은 1~2에폭에서 최저)
-  const bs = isNote ? 32 : cfg.batch;                 // 32표본 = 약 0.6초마다 한 번 UI에 양보
+  const bs = isNote ? 32 : cfg.batch;
   const steps = Math.max(1, Math.ceil(trainCount / bs));
-  let lastB = t0;
-  await yieldUI();                                    // '학습 중…' 버튼 상태를 먼저 화면에 그린다
-  const hist = await model.fit(xs, ys, {
-    epochs: cfg.epochs, batchSize: bs, shuffle: true,
-    validationData: [xv, yv], verbose: 0,
-    callbacks: {
-      onBatchEnd: async (b) => {
-        const now = performance.now();
-        if (DEBUG_MEM) log(`[batch] ${b + 1}/${steps} +${Math.round(now - lastB)}ms (합계 ${Math.round(now - t0)}ms)`, "mut");
-        lastB = now;
-        if (onBatch) onBatch(b + 1, steps, now - t0);
-        await yieldUI();
+  const patience = Math.max(2, Math.round(cfg.epochs * 0.12));
+  const t0 = performance.now();
+  let bestVal = Infinity, bestEpoch = 0, sinceBest = 0, epochsRun = 0, secs = 0;
+
+  // 1) CPU 백엔드면 워커에서 학습 → 화면이 멈추지 않는다
+  let trained = false;
+  if (isNote && tf.getBackend() === "cpu" && typeof Worker !== "undefined") {
+    try {
+      const r = await fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch });
+      model.setWeights(r.shapes.map((sh, i) => tf.tensor(r.weights[i], sh)));
+      bestVal = r.bestVal; bestEpoch = r.bestEpoch; epochsRun = r.epochsRun; secs = r.secs;
+      trained = true;
+      if (DEBUG_MEM) log(`[worker] 학습 완료 ${secs.toFixed(1)}초 · ${epochsRun}에폭 · 최고 val ${bestVal.toFixed(6)}`, "mut");
+    } catch (e) {
+      log("워커 학습을 쓸 수 없어 메인 스레드로 계속합니다: " + ((e && e.message) || e), "warn");
+    }
+  }
+
+  // 2) 폴백: 메인 스레드에서 학습 (배치마다 잠깐씩 양보)
+  if (!trained) {
+    model.compile({
+      optimizer: isNote ? tf.train.rmsprop(Math.pow(10, cfg.lrExp)) : tf.train.adam(Math.pow(10, cfg.lrExp)),
+      loss: cfg.lossFn || "meanSquaredError",   // mae 메트릭은 빼서 스텝당 계산을 줄인다
+    });
+    let lastB = t0;
+    await yieldUI();                                    // '학습 중…' 버튼 상태를 먼저 화면에 그린다
+    const hist = await model.fit(xs, ys, {
+      epochs: cfg.epochs, batchSize: bs, shuffle: true,
+      validationData: [xv, yv], verbose: 0,
+      callbacks: {
+        onBatchEnd: async (b) => {
+          const now = performance.now();
+          if (DEBUG_MEM) log(`[batch] ${b + 1}/${steps} +${Math.round(now - lastB)}ms (합계 ${Math.round(now - t0)}ms)`, "mut");
+          lastB = now;
+          if (onBatch) onBatch(b + 1, steps, now - t0);
+          await yieldUI();
+        },
+        onEpochEnd: async (ep, logs) => {
+          const v = nz(logs.val_loss, logs.loss);
+          if (v < bestVal - 1e-6) { bestVal = v; bestEpoch = ep + 1; sinceBest = 0; }
+          else sinceBest++;
+          onEpoch(ep + 1, cfg.epochs, logs.loss, v);
+          if (sinceBest >= patience) { model.stopTraining = true; }
+          await yieldUI();
+        },
       },
-      onEpochEnd: async (ep, logs) => {
-        const v = nz(logs.val_loss, logs.loss);
-        if (v < bestVal - 1e-6) { bestVal = v; bestEpoch = ep + 1; sinceBest = 0; }
-        else sinceBest++;
-        onEpoch(ep + 1, cfg.epochs, logs.loss, v);
-        if (sinceBest >= patience) { model.stopTraining = true; }
-        await yieldUI();
-      },
-    },
-  });
-  const secs = (performance.now() - t0) / 1000;
+    });
+    secs = (performance.now() - t0) / 1000;
+    epochsRun = hist.history.loss.length;
+  }
 
   // ---- validation metrics (1-step ahead) ----
   const preds = tf.tidy(() => model.predict(xv).dataSync());
@@ -1662,7 +1767,9 @@ function hashSeed(str) {
 }
 /* 실행 재현성: 같은 종목·같은 날짜·같은 설정이면 결과가 항상 같도록 Math.random을 고정 시드로 바꿔치기 */
 let SEED_RESTORE = null;
+let RUN_SEED = "sf";
 function seedRun(seedStr) {
+  RUN_SEED = String(seedStr);
   if (SEED_RESTORE) return;
   const orig = Math.random;
   const rnd = mulberry32(hashSeed(seedStr));
