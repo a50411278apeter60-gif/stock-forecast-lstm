@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.48";
+const BUILD = "2026-12-20.49";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1614,8 +1614,10 @@ self.onmessage = async (e) => {
 async function fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch }) {
   const url = URL.createObjectURL(new Blob([trainWorkerSource()], { type: "text/javascript" }));
   const w = new Worker(url);
-  const xs = prep.xs.dataSync(), ys = prep.ys.dataSync();
-  const xv = prep.xv.dataSync(), yv = prep.yv.dataSync();
+  // dataSync()는 CPU 백엔드에서 원본 버퍼를 그대로 돌려줄 수 있어(텐서들이 같은 버퍼를 공유),
+  // 전송(transfer)하려면 반드시 복사본을 만들어야 한다.
+  const xs = new Float32Array(prep.xs.dataSync()), ys = new Float32Array(prep.ys.dataSync());
+  const xv = new Float32Array(prep.xv.dataSync()), yv = new Float32Array(prep.yv.dataSync());
   try {
     return await new Promise((resolve, reject) => {
       w.onerror = (ev) => reject(new Error((ev && ev.message) || "워커 오류"));
