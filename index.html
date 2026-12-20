@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.57";
+const BUILD = "2026-12-20.58";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1575,34 +1575,58 @@ self.onmessage = async (e) => {
   try {
     await tf.setBackend("cpu");
     await tf.ready();
-    Math.random = mulberry32(hashSeed(d.seed));      // 같은 설정 → 같은 결과 (재현성)
-    const xs = tf.tensor3d(d.xs, d.xsShape), ys = tf.tensor2d(d.ys, d.ysShape);
+    try { tf.env().set("DETERMINISTIC", true); } catch (err) {}
+    // 같은 시드 → 같은 초기 가중치. fit()의 내부 셔플에 기대지 않고 배치를 직접 만들어
+    // 실행할 때마다 완전히 같은 순서로 학습한다(재현성). 학습 자체는 워커에서 돌아
+    // 화면(메인 스레드)이 멈추지 않는다 — 모바일 랙 해결.
+    Math.random = mulberry32(hashSeed(d.seed));
+    const xsArr = d.xs, ysArr = d.ys, seqLen = d.seqLen, nf = d.nf, n = d.trainCount;
     const xv = tf.tensor3d(d.xv, d.xvShape), yv = tf.tensor2d(d.yv, d.yvShape);
     const cfg = d.cfg;
-    const model = buildModel("main39", cfg, d.seqLen, d.nf);
+    const model = buildModel("main39", cfg, seqLen, nf);
     model.compile({ optimizer: tf.train.rmsprop(Math.pow(10, cfg.lrExp)), loss: "meanSquaredError" });
     const t0 = performance.now();
-    let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
+    const bs = d.bs;
+    const steps = Math.max(1, Math.ceil(n / bs));
     const patience = Math.max(2, Math.round(cfg.epochs * 0.12));
-    const steps = Math.max(1, Math.ceil(d.trainCount / d.bs));
-    const hist = await model.fit(xs, ys, {
-      epochs: cfg.epochs, batchSize: d.bs, shuffle: true, validationData: [xv, yv], verbose: 0,
-      callbacks: {
-        onBatchEnd: async (b) => { self.postMessage({ type: "batch", b: b + 1, steps, ms: performance.now() - t0 }); },
-        onEpochEnd: async (ep, logs) => {
-          const v = logs.val_loss == null ? logs.loss : logs.val_loss;
-          if (v < bestVal - 1e-6) { bestVal = v; bestEpoch = ep + 1; sinceBest = 0; } else sinceBest++;
-          self.postMessage({ type: "epoch", ep: ep + 1, tot: cfg.epochs, loss: logs.loss, vloss: v });
-          if (sinceBest >= patience) model.stopTraining = true;
-        },
-      },
-    });
+    const rnd = Math.random;
+    const rowLen = seqLen * nf;
+    let bestVal = Infinity, bestEpoch = 0, sinceBest = 0, epochsRun = 0;
+    for (let ep = 0; ep < cfg.epochs; ep++) {
+      const perm = new Array(n);
+      for (let i = 0; i < n; i++) perm[i] = i;
+      for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+      let sum = 0, seen = 0;
+      for (let b = 0; b < steps; b++) {
+        const a0 = b * bs, a1 = Math.min(n, a0 + bs), cnt = a1 - a0;
+        if (cnt <= 0) break;
+        const xb = new Float32Array(cnt * rowLen), yb = new Float32Array(cnt);
+        for (let k = 0; k < cnt; k++) {
+          const src = perm[a0 + k] * rowLen;
+          xb.set(xsArr.subarray(src, src + rowLen), k * rowLen);
+          yb[k] = ysArr[perm[a0 + k]];
+        }
+        const xt = tf.tensor3d(xb, [cnt, seqLen, nf]), yt = tf.tensor2d(yb, [cnt, 1]);
+        const l = await model.trainOnBatch(xt, yt);
+        const lv = (Array.isArray(l) ? l[0] : l).dataSync()[0];
+        xt.dispose(); yt.dispose();
+        sum += lv * cnt; seen += cnt;
+        self.postMessage({ type: "batch", b: b + 1, steps, ms: performance.now() - t0 });
+      }
+      const epLoss = seen ? sum / seen : 0;
+      const vs = tf.tidy(() => model.evaluate(xv, yv, { batchSize: 64 }));
+      const v = vs.dataSync()[0]; vs.dispose();
+      epochsRun = ep + 1;
+      if (v < bestVal - 1e-6) { bestVal = v; bestEpoch = ep + 1; sinceBest = 0; } else sinceBest++;
+      self.postMessage({ type: "epoch", ep: ep + 1, tot: cfg.epochs, loss: epLoss, vloss: v });
+      if (sinceBest >= patience) break;
+    }
     const ws = model.getWeights();
     const weights = ws.map((t) => t.dataSync());
     const shapes = ws.map((t) => t.shape);
     self.postMessage({
-      type: "done", weights, shapes, bestVal, bestEpoch,
-      epochsRun: hist.history.loss.length, secs: (performance.now() - t0) / 1000,
+      type: "done", weights, shapes, bestVal, bestEpoch, epochsRun,
+      secs: (performance.now() - t0) / 1000,
     }, weights.map((a) => a.buffer));
   } catch (err) {
     self.postMessage({ type: "error", message: String((err && err.message) || err) });
@@ -1652,9 +1676,9 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   const model = buildModel(arch, cfg, seqLen, nf);
   const nParams = model.countParams();
   if (DEBUG_MEM) log(`[dbg] seed ${hashSeed(RUN_SEED)} · cfg ${hashSeed(JSON.stringify(cfg))} · 초기 가중치합 ${wsum(model).toFixed(6)}`, "mut");
-  // 워커 학습은 화면이 안 멈추지만 실행마다 가중치가 미세하게 달라져(재현성 위반) 기본은 끈다.
-  // 대신 배치를 잘게 쪼개(16표본 ≈ 0.35초) 메인 스레드에서도 화면이 계속 반응하게 한다.
-  const USE_WORKER_TRAIN = false;
+  // 학습은 워커에서 돌린다 → 메인 스레드가 비어 화면이 멈추지 않는다(모바일 랙 해결).
+  // 워커 안에서도 시드·셔플 순서를 고정했으므로 같은 조건이면 결과가 같다(재현성).
+  const USE_WORKER_TRAIN = isNote && typeof Worker !== "undefined";
   const bs = isNote ? 16 : cfg.batch;
   const steps = Math.max(1, Math.ceil(trainCount / bs));
   const patience = Math.max(2, Math.round(cfg.epochs * 0.12));
@@ -1663,9 +1687,16 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
 
   // 1) CPU 백엔드면 워커에서 학습 → 화면이 멈추지 않는다
   let trained = false;
-  if (USE_WORKER_TRAIN && isNote && tf.getBackend() === "cpu" && typeof Worker !== "undefined") {
+  if (USE_WORKER_TRAIN) {
     try {
-      const r = await fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch });
+      // 화면이 실제로 멈추지 않는지 측정: 30ms 타이머의 최대 지연
+      let lagMax = 0, tickAt = performance.now();
+      const lagIv = setInterval(() => { const nn = performance.now(); lagMax = Math.max(lagMax, nn - tickAt); tickAt = nn; }, 30);
+      let r;
+      try {
+        r = await fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch });
+      } finally { clearInterval(lagIv); }
+      if (DEBUG_MEM) log(`[worker] 화면 최대 지연 ${Math.round(lagMax)}ms`, "mut");
       model.setWeights(r.shapes.map((sh, i) => tf.tensor(r.weights[i], sh)));
       bestVal = r.bestVal; bestEpoch = r.bestEpoch; epochsRun = r.epochsRun; secs = r.secs;
       trained = true;
