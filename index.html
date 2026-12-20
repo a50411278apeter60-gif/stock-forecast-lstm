@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-19.27";
+const BUILD = "2026-12-20.28";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1330,6 +1330,7 @@ function autoTuneAll(bars, mktBars) {
   const o = {};
 
   o.seqLen = Math.round(clamp(30 - 12 * (volNorm - 0.4) + 10 * Math.abs(st.acf1), 16, 48));
+  if (archOf() === "main39") { o.seqLen = 30; reasons.push("시퀀스 30일 ← 노트북 구조의 창 길이(windown_size=30) 고정"); }
   reasons.push(`시퀀스 ${o.seqLen}일 ← 연변동성 ${(st.annVol * 100).toFixed(1)}%, 수익률 자기상관 ${st.acf1.toFixed(3)}`);
 
   o.units = Math.round(clamp(20 + 20 * (1 - clamp(volNorm, 0, 1)) + 8 * Math.abs(st.acf1), 16, 40) / 4) * 4;
@@ -1410,7 +1411,8 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
 
 /* ---------------- 모델 구조 (여러 구조를 결합해 성능 비교 후 기본값 결정) ---------------- */
 const ARCH_LIST = [
-  ["ensemble3", "3종 앙상블 (LSTM+Dense · CNN+LSTM · SimpleRNN) ★권장"],
+  ["main39", "노트북 구조 (LSTM 30 → LSTM 64 → Dense · RMSprop) ★기본"],
+  ["ensemble3", "3종 앙상블 (LSTM+Dense · CNN+LSTM · SimpleRNN)"],
   ["hybrid", "LSTM + Dense 결합"],
   ["deep", "LSTM×2 + Dense×2 (깊게)"],
   ["cnn-lstm", "CNN + LSTM"],
@@ -1420,8 +1422,8 @@ const ARCH_LIST = [
   ["lstm", "LSTM 기본"],
 ];
 function archOf() {
-  const v = localStorage.getItem("sf_arch") || "ensemble3";
-  return ARCH_LIST.some(([k]) => k === v) ? v : "ensemble3";
+  const v = localStorage.getItem("sf_arch") || "main39";
+  return ARCH_LIST.some(([k]) => k === v) ? v : "main39";
 }
 function buildModel(arch, cfg, seqLen, nf) {
   const units = Math.max(8, Math.round(cfg.units));
@@ -1433,6 +1435,18 @@ function buildModel(arch, cfg, seqLen, nf) {
     m.add(tf.layers.dense({ units: 1 }));
   };
   const a = ARCH_LIST.some(([k]) => k === arch) ? arch : "hybrid";
+
+  // (0) 노트북(main39) 구조 그대로: LSTM(30, return_sequences=True) → LSTM(64) → Dense(1, linear)
+  //     원본 코드: model.add(LSTM(windown_size, return_sequences=True, input_shape=(windown_size,1)))
+  //                model.add(LSTM(64, return_sequences=False)); model.add(Dense(1, activation='linear'))
+  //                compile(loss='mse', optimizer='rmsprop')
+  //     원본은 종가 1개만 넣지만, 이 앱은 12개 영역 피처를 그대로 넣는다(입력 차원만 다름).
+  if (a === "main39") {
+    model.add(tf.layers.lstm({ units: 30, returnSequences: true, inputShape: [seqLen, nf], kernelInitializer: "glorotUniform" }));
+    model.add(tf.layers.lstm({ units: 64, returnSequences: false, kernelInitializer: "glorotUniform" }));
+    model.add(tf.layers.dense({ units: 1, activation: "linear" }));
+    return model;
+  }
 
   // (1) LSTM + Dense 병렬 결합: 시계열 요약(LSTM)과 원시 창(Flatten→Dense)을 합쳐 학습
   if (a === "hybrid") {
@@ -1539,8 +1553,9 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch) {
 
   const arch = cfg.arch || archOf();
   const model = buildModel(arch, cfg, seqLen, nf);
+  const isNote = arch === "main39";
   model.compile({
-    optimizer: tf.train.adam(Math.pow(10, cfg.lrExp)),
+    optimizer: isNote ? tf.train.rmsprop(Math.pow(10, cfg.lrExp)) : tf.train.adam(Math.pow(10, cfg.lrExp)),
     loss: cfg.lossFn || "meanSquaredError",   // mae 메트릭은 빼서 스텝당 계산을 줄인다
   });
 
