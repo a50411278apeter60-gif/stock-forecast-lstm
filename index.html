@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.36";
+const BUILD = "2026-12-20.37";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1862,7 +1862,7 @@ function drawChart() {
   // 시나리오는 축 범위를 최대 ±20%까지만 넓힌다. 한 경로가 크게 튀어도 그래프가 납작해지지 않게.
   const span0 = Math.max(1, hi - lo);
   const grow = (v) => {
-    const c = Math.max(lo - span0 * 0.2, Math.min(hi + span0 * 0.2, v));
+    const c = Math.max(lo - span0 * 0.5, Math.min(hi + span0 * 0.5, v));
     if (c < lo) lo = c;
     if (c > hi) hi = c;
   };
@@ -2462,7 +2462,7 @@ async function runPrediction() {
     } catch (e) { fc.scenario = null; }
 
     // 8) chart data
-    const histN = Math.min(180, bars.length);
+    const histN = Math.min(50, bars.length);   // 최근 2~3개월만 표시 — 과거 고점까지 넣으면 예측 등락이 납작해진다
     const histBars = bars.slice(-histN);
     const closes = bars.map((b) => b.c);
     const ma20 = [];
