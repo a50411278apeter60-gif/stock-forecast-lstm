@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.30";
+const BUILD = "2026-12-20.31";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1758,7 +1758,9 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   })();
 
   for (let s = 1; s <= h; s++) {
-    if (ext.length > 190) { ext = ext.slice(-140); if (extAux) extAux = extAux.slice(-140); }
+    // 스텝마다 전체 행렬을 다시 만들므로 배열을 짧게 유지한다(지표 워밍업 80봉 + 시퀀스 길이).
+    const extCap = seqLen + 90;
+    if (ext.length > extCap + 20) { ext = ext.slice(-extCap); if (extAux) extAux = extAux.slice(-extCap); }
     let rModel = 0;
     if (s <= hModel) {
       const { M, ret } = buildMatrix(ext, extAux);
@@ -2458,7 +2460,15 @@ async function runPrediction() {
     log(`예측 완료 · ${fmtPrice(lastPrice)} → <b>${fmtPrice(predPrice)}</b> (${fmtPct(chg)})`, "ok");
     log(`검증 MAPE ${(metrics.mape * 100).toFixed(2)}% · 방향 ${dirTxt}`, "mut");
     if (aux) Object.keys(aux).forEach((k) => { if (Array.isArray(aux[k])) aux[k] = null; });  // 보조 시세 해제
+    // ── 메모리 정리: 예측에 쓰고 남은 큰 참조를 끊는다 (모델·텐서는 이미 dispose)
+    try {
+      paths.length = 0; Ms = null; auxCols = null;
+
+      tf.disposeVariables && tf.disposeVariables();
+    } catch (e) {}
+    log(`메모리: 텐서 ${tf.memory().numTensors}개 · JS힙 ${(performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) : "?")}MB`, "mut");
     updateRamPill();
+    setTimeout(updateRamPill, 1500);   // GC가 회수한 뒤 실제 사용량으로 갱신
     $("logTag").textContent = "done";
     $("progBar").style.width = "100%";
     $("runHint").textContent = `완료 · ${metrics.secs.toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
