@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.35";
+const BUILD = "2026-12-20.36";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1859,9 +1859,20 @@ function drawChart() {
   // 축 범위는 '선'에 맞춘다. 신뢰구간(장기에서 매우 넓어짐)까지 넣으면 예측선이 납작한 직선처럼 보인다.
   fc.path.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
   const scen = (fc.scenario && fc.scenario.length === nF) ? fc.scenario : null;
-  if (scen) scen.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
-  (fc.scenarioAlt || []).forEach((alt) => { if (alt && alt.length === nF) alt.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }); });
+  // 시나리오는 축 범위를 최대 ±20%까지만 넓힌다. 한 경로가 크게 튀어도 그래프가 납작해지지 않게.
+  const span0 = Math.max(1, hi - lo);
+  const grow = (v) => {
+    const c = Math.max(lo - span0 * 0.2, Math.min(hi + span0 * 0.2, v));
+    if (c < lo) lo = c;
+    if (c > hi) hi = c;
+  };
+  if (scen) scen.forEach(grow);
+  (fc.scenarioAlt || []).forEach((alt) => { if (alt && alt.length === nF) alt.forEach(grow); });
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) { hi = lo + 1; }
+  if (new URLSearchParams(location.search).get("debug") === "1") {
+    const mx = (a) => (a && a.length ? Math.max(...a) : NaN), mn = (a) => (a && a.length ? Math.min(...a) : NaN);
+    log(`축 ${Math.round(lo)}~${Math.round(hi)} · hist ${Math.round(mn(hist.closes))}~${Math.round(mx(hist.closes))} · path ${Math.round(mn(fc.path))}~${Math.round(mx(fc.path))} · scen ${Math.round(mn(scen))}~${Math.round(mx(scen))} · alt ${(fc.scenarioAlt || []).map((a) => Math.round(mn(a)) + "~" + Math.round(mx(a))).join(" / ")}`, "mut");
+  }
   const padY = (hi - lo) * 0.12;
   lo -= padY; hi += padY;
   if (lo < 0) lo = 0;                       // 주가 축이 음수로 내려가지 않게
@@ -1942,11 +1953,11 @@ function drawChart() {
       (fc.scenarioAlt || []).forEach((alt) => {
         if (!alt || alt.length !== nF) return;
         g.beginPath(); g.moveTo(x(nH - 1), y(hist.closes[nH - 1]));
-        for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), y(alt[i]));
+        for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), yClip(alt[i]));
         g.strokeStyle = "rgba(255,90,95,.18)"; g.lineWidth = 1.1; g.lineJoin = "round"; g.stroke();
       });
       g.beginPath(); g.moveTo(x(nH - 1), y(hist.closes[nH - 1]));
-      for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), y(scen[i]));
+      for (let i = 0; i < nF; i++) g.lineTo(x(nH + i), yClip(scen[i]));
       g.strokeStyle = "#ff8b8f"; g.lineWidth = 1.7; g.lineJoin = "round"; g.stroke();
     }
     g.beginPath();
