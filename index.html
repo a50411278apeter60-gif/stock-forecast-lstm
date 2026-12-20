@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.38";
+const BUILD = "2026-12-20.39";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1565,7 +1565,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch) {
   let bestVal = Infinity, bestEpoch = 0, sinceBest = 0;
   const patience = Math.max(3, Math.round(cfg.epochs * 0.12));
   const hist = await model.fit(xs, ys, {
-    epochs: cfg.epochs, batchSize: isNote ? Math.max(cfg.batch, 128) : cfg.batch, shuffle: true,
+    epochs: cfg.epochs, batchSize: isNote ? Math.min(256, Math.max(cfg.batch, trainCount)) : cfg.batch, shuffle: true,
     validationData: [xv, yv], verbose: 0,
     callbacks: {
       onEpochEnd: async (ep, logs) => {
@@ -2025,6 +2025,12 @@ $("chart").addEventListener("mousemove", (e) => {
 });
 $("chart").addEventListener("mouseleave", () => $("tip").classList.remove("on"));
 
+const DEBUG_MEM = new URLSearchParams(location.search).get("debug") === "1";
+function memTag(tag) {
+  if (!DEBUG_MEM) return;
+  const h = performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) : "?";
+  log(`[mem] ${tag} · 힙 ${h}MB · 텐서 ${tf.memory().numTensors}`, "mut");
+}
 function updateRamPill() {
   const el = $("pillRam");
   if (!el) return;
@@ -2248,6 +2254,7 @@ async function runPrediction() {
       log("⚠ 데모(합성) 데이터로 실행합니다 — 실제 시세가 아닙니다. 데이터 프록시가 막혔을 때의 시연용입니다.", "warn");
     }
     bars = reviveBars(bars);
+    memTag("가격 로드");
     CURRENT_SYMBOL = symbol;
     $("pillData").innerHTML = `data <b>${symbol}</b> · ${bars.length}봉${isDemo ? " · DEMO" : ""}`;
     $("pillData").className = "pill " + (isDemo ? "warn" : "");
@@ -2367,7 +2374,7 @@ async function runPrediction() {
     const startIdx = Math.max(60, bars.length - W);
     const workStart = Math.max(0, startIdx - 80);            // 지표 워밍업만 남기고 잘라 메모리 절약
     const wb = bars.slice(workStart);
-    const { M, ret } = buildMatrix(wb, auxCols ? auxCols.slice(workStart) : null);
+    let { M, ret } = buildMatrix(wb, auxCols ? auxCols.slice(workStart) : null);
     ret._closes = wb.map((b) => b.c);
     const off = workStart;
     const tFrom = (startIdx - off) + cfg.seqLen;
@@ -2376,6 +2383,8 @@ async function runPrediction() {
     const valCount = Math.max(8, Math.round((tTo - tFrom + 1) * cfg.valSplit));
     const sc = fitScaler(M, startIdx - off, tTo + 1 - valCount);
     let Ms = applyScaler(M, sc);
+    M = null;                                  // 원본 행렬은 더 쓰지 않는다 (램 회수)
+    memTag("피처 행렬");
     log(`피처 ${M[0].length}개 × 시퀀스 ${cfg.seqLen} · 배치 ${cfg.batch} · 학습 구간 ${new Date(bars[startIdx].date).toLocaleDateString("ko-KR")} ~`);
 
     // 6) train (앙상블 옵션 시 2개 모델 평균)
@@ -2424,6 +2433,7 @@ async function runPrediction() {
       if (nModels > 1) log(`모델 ${mi + 1}/${nModels} (${(ARCH_LIST.find(([k]) => k === archs[mi]) || ["", archs[mi]])[1]}) · 검증 MAPE ${(mm.mape * 100).toFixed(2)}% · ${mm.secs.toFixed(1)}초`, "mut");
     }
     disposePrep(prep);
+    memTag("학습 후");
     if (modelStats.length > 1) {
       const avgMape = modelStats.reduce((a, b) => a + b.mape, 0) / modelStats.length;
       const avgDir = modelStats.reduce((a, b) => a + b.dir, 0) / modelStats.length;
@@ -2478,6 +2488,7 @@ async function runPrediction() {
       hist: { dates: histBars.map((b) => b.date), closes: histBars.map((b) => b.c), ma20: ma20.slice(-histN) },
       fc, targetDate: tDate, lastPrice: lastBar.c, metrics, cfg,
     };
+    memTag("경로 계산 후");
     drawChart();
 
     // 9) metrics UI
@@ -2535,6 +2546,7 @@ async function runPrediction() {
     log(`메모리: 텐서 ${tf.memory().numTensors}개 · JS힙 ${(performance.memory ? (performance.memory.usedJSHeapSize / 1048576).toFixed(0) : "?")}MB`, "mut");
     updateRamPill();
     setTimeout(updateRamPill, 1500);   // GC가 회수한 뒤 실제 사용량으로 갱신
+    setTimeout(() => { memTag("정리 후"); updateRamPill(); }, 4000);
     $("logTag").textContent = "done";
     $("progBar").style.width = "100%";
     $("runHint").textContent = `완료 · ${metrics.secs.toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
@@ -2801,7 +2813,7 @@ function init() {
 
   // GPU 텍스처 캐시: 0(즉시 삭제)은 매 스텝 재업로드로 학습이 크게 느려진다.
   // 64MB까지만 캐시로 남겨 속도를 살리고, 그 이상은 해제해 램을 지킨다.
-  try { tf.env().set("WEBGL_DELETE_TEXTURE_THRESHOLD", 64 * 1024 * 1024); } catch (e) {}
+  try { tf.env().set("WEBGL_DELETE_TEXTURE_THRESHOLD", 32 * 1024 * 1024); } catch (e) {}
   try { tf.env().set("WEBGL_FLUSH_THRESHOLD", -1); } catch (e) {}
   tf.ready().then(() => {
     $("pillBackend").innerHTML = `backend <b>${tf.getBackend()}</b>`;
