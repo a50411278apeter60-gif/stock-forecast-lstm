@@ -353,7 +353,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.39";
+const BUILD = "2026-12-20.40";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2383,9 +2383,9 @@ async function runPrediction() {
     const valCount = Math.max(8, Math.round((tTo - tFrom + 1) * cfg.valSplit));
     const sc = fitScaler(M, startIdx - off, tTo + 1 - valCount);
     let Ms = applyScaler(M, sc);
-    M = null;                                  // 원본 행렬은 더 쓰지 않는다 (램 회수)
     memTag("피처 행렬");
     log(`피처 ${M[0].length}개 × 시퀀스 ${cfg.seqLen} · 배치 ${cfg.batch} · 학습 구간 ${new Date(bars[startIdx].date).toLocaleDateString("ko-KR")} ~`);
+    M = null;                                  // 원본 행렬은 더 쓰지 않는다 (램 회수)
 
     // 6) train (앙상블 옵션 시 2개 모델 평균)
     //    같은 종목·기준일·목표일·설정이면 결과가 항상 같도록 난수를 고정 (가중치 초기화·드롭아웃·셔플)
