@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-21.64";
+const BUILD = "2026-12-21.65";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1740,12 +1740,17 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
 
   const arch = cfg.arch || archOf();
   const isNote = arch === "main39";
-  const model = buildModel(arch, cfg, seqLen, nf);
-  const nParams = model.countParams();
-  if (DEBUG_MEM) log(`[dbg] seed ${hashSeed(RUN_SEED)} · cfg ${hashSeed(JSON.stringify(cfg))} · 초기 가중치합 ${wsum(model).toFixed(6)}`, "mut");
   // 학습은 워커에서 돌린다 → 메인 스레드가 비어 화면이 멈추지 않는다(모바일 랙 해결).
   // 워커 안에서도 시드·셔플 순서를 고정했으므로 같은 조건이면 결과가 같다(재현성).
   const USE_WORKER_TRAIN = isNote && typeof Worker !== "undefined";
+  // 워커로 학습하면 메인 스레드에는 모델이 필요 없다(예측도 워커가 함).
+  //  → 모델 생성·가중치 주입에서 생기던 ~1초 프리징을 없앤다.
+  let model = null, nParams = 0;
+  if (!USE_WORKER_TRAIN) {
+    model = buildModel(arch, cfg, seqLen, nf);
+    nParams = model.countParams();
+    if (DEBUG_MEM) log(`[dbg] seed ${hashSeed(RUN_SEED)} · cfg ${hashSeed(JSON.stringify(cfg))} · 초기 가중치합 ${wsum(model).toFixed(6)}`, "mut");
+  }
   const bs = isNote ? 16 : cfg.batch;
   const steps = Math.max(1, Math.ceil(trainCount / bs));
   const patience = Math.max(4, Math.round(cfg.epochs * 0.25));
@@ -1765,7 +1770,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
         r = await fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch });
       } finally { clearInterval(lagIv); }
       if (DEBUG_MEM) log(`[worker] 화면 최대 지연 ${Math.round(lagMax)}ms`, "mut");
-      model.setWeights(r.shapes.map((sh, i) => tf.tensor(r.weights[i], sh)));
+      nParams = r.shapes.reduce((a, sh) => a + sh.reduce((x, y) => x * y, 1), 0);
       workerPreds = r.preds; workerPredict = r.predict; closeWorker = r.close;
       bestVal = r.bestVal; bestEpoch = r.bestEpoch; epochsRun = r.epochsRun; secs = r.secs;
       trained = true;
@@ -1777,6 +1782,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
 
   // 2) 폴백: 메인 스레드에서 학습 (배치마다 잠깐씩 양보)
   if (!trained) {
+    if (!model) { model = buildModel(arch, cfg, seqLen, nf); nParams = model.countParams(); }
     if (Math.random.setTrain) Math.random.setTrain(true);   // 학습 중에는 UI가 난수를 가져가지 않게
     model.compile({
       optimizer: makeOptimizer(cfg.opt || (isNote ? "rmsprop" : "adam"), Math.pow(10, cfg.lrExp)),
@@ -1817,7 +1823,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   }
 
   // ---- validation metrics (1-step ahead) ----
-  const preds = workerPreds || tf.tidy(() => model.predict(xv).dataSync());
+  const preds = workerPreds || (model ? tf.tidy(() => model.predict(xv).dataSync()) : new Float32Array(valCount));
   let mapeSum = 0, dirHit = 0, dirTot = 0, absErrSum = 0, baseSum = 0;
   const resid = [];
   for (let i = 0; i < valCount; i++) {
@@ -2743,7 +2749,7 @@ async function runPrediction() {
         fundScore: fundScoreFromWeights(), mktDaily, avgVol,
         auxCols, newsScore: S.newsSent, predictFn: mm.predictFn,
       }));
-      model.dispose();
+      if (model) model.dispose();
       if (mm.closeWorker) { try { mm.closeWorker(); } catch (e) {} }
       if (nModels > 1) log(`모델 ${mi + 1}/${nModels} (${(ARCH_LIST.find(([k]) => k === archs[mi]) || ["", archs[mi]])[1]}) · 검증 MAPE ${(mm.mape * 100).toFixed(2)}% · ${mm.secs.toFixed(1)}초`, "mut");
     }
