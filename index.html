@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-20.61";
+const BUILD = "2026-12-21.62";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -879,7 +879,9 @@ function naverTargets(symbol, exchange) {
   // 프록시(allorigins 등)는 URL 단위로 응답을 캐시한다. 한 번 실패한 응답이 캐시되면
   // 그 종목만 계속 "네이버에 없음"으로 보이므로, 캐시버스터를 붙인 URL을 먼저 시도한다.
   const cb = "?_t=" + Math.floor(Date.now() / 300000);
-  const kr = /^(\d{6})\.(KS|KQ)$/.exec(symbol);
+  // "067310" 처럼 시장 접미사 없이 넘어와도 국내 종목으로 처리한다
+  //  (새로고침 버튼이 입력값을 그대로 넘겨 '네이버 항목 없음'이 나던 원인)
+  const kr = /^(\d{6})(?:\.(KS|KQ))?$/i.exec(String(symbol || "").trim());
   if (kr) return [
     NAVER_KR_API + kr[1] + "/finance/annual" + cb,
     NAVER_KR_API + kr[1] + "/finance/annual",
@@ -958,7 +960,8 @@ function parseNaverFinance(json, lastClose) {
 
 async function fetchFundamentalsNaver(symbol, lastClose, exchange) {
   let lastErr = null;
-  for (const url of naverTargets(symbol, exchange)) {
+  // 1차 실패하면 새 캐시버스터로 한 번 더 (프록시가 오류 응답을 캐시한 경우 회피)
+  for (let pass = 0; pass < 2; pass++) for (const url of naverTargets(symbol, exchange)) {
     try {
       const { json, via } = await fetchJSONviaProxy(url);
       const parsed = parseNaverFinance(json, lastClose);
@@ -1932,7 +1935,7 @@ function scenarioPath(bars, center, seedKey, opts) {
 }
 
 /* ---- 미래 경로 예측 ---- */
-function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
+async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   const { fundScore, mktDaily, avgVol, auxCols, newsScore } = extra;
   let ext = bars.slice(-140).map((b) => ({ ...b }));
   let extAux = auxCols ? auxCols.slice(-140) : null;
@@ -1977,6 +1980,7 @@ function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   })();
 
   for (let s = 1; s <= h; s++) {
+    if (s % 4 === 0) await yieldUI();        // 경로 계산도 화면을 막지 않게 잘게 양보
     // 스텝마다 전체 행렬을 다시 만들므로 배열을 짧게 유지한다(지표 워밍업 80봉 + 시퀀스 길이).
     const extCap = seqLen + 90;
     if (ext.length > extCap + 20) { ext = ext.slice(-extCap); if (extAux) extAux = extAux.slice(-extCap); }
@@ -2448,6 +2452,11 @@ async function runPrediction() {
   try {
     const auto = $("autoTune").checked;
     log(`모드: <b>${auto ? "자동 조정" : "수동 조정"}</b> · backend ${tf.getBackend()}`);
+    // 클릭 → 결과까지 메인 스레드가 얼마나 멈췄는지 측정 (?debug=1)
+    let lagAll = 0, lagTick = performance.now();
+    const lagAllIv = setInterval(() => { const nn = performance.now(); lagAll = Math.max(lagAll, nn - lagTick); lagTick = nn; }, 40);
+    const lagStop = () => { clearInterval(lagAllIv); if (DEBUG_MEM) log(`[lag] 실행 전체 최대 지연 ${Math.round(lagAll)}ms`, "mut"); };
+    window.__lagStop = lagStop;
 
     // 1) data — 미리 받아둔 값이 있으면 네트워크를 건너뛴다
     let symbol, bars, isDemo = false;
@@ -2644,7 +2653,7 @@ async function runPrediction() {
       const mktDaily = mkt && mkt.bars.length > 21
         ? Math.log(mkt.bars[mkt.bars.length - 1].c / mkt.bars[mkt.bars.length - 21].c) / 20 : 0;
       const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
-      paths.push(forecastPath(model, bars, sc, cfgM, h, mm.retStd, {
+      paths.push(await forecastPath(model, bars, sc, cfgM, h, mm.retStd, {
         fundScore: fundScoreFromWeights(), mktDaily, avgVol,
         auxCols, newsScore: S.newsSent,
       }));
@@ -2751,6 +2760,7 @@ async function runPrediction() {
 
     const dirTxt = (metrics.dirAcc * 100).toFixed(1) + "%";
     if (metrics.dirAcc > 0.6) log(`⚠ 방향 적중률 ${dirTxt} — 검증 구간이 짧으면 우연히 높게 나올 수 있습니다.`, "warn");
+    try { if (window.__lagStop) { window.__lagStop(); window.__lagStop = null; } } catch (e) {}
     log(`예측 완료 · ${fmtPrice(lastPrice)} → <b>${fmtPrice(predPrice)}</b> (${fmtPct(chg)})`, "ok");
     log(`검증 MAPE ${(metrics.mape * 100).toFixed(2)}% · 방향 ${dirTxt}`, "mut");
     // 보조 시세는 PREP 캐시에 원본 그대로 남기고, 이번 실행의 지역 참조만 비운다.
@@ -2960,8 +2970,13 @@ function popupFundResult(f, sym, errMsg) {
 }
 
 async function loadFundamentals() {
-  const sym = CURRENT_SYMBOL || $("q").value.trim();
+  let sym = CURRENT_SYMBOL || $("q").value.trim();
   if (!sym) { log("먼저 종목을 지정하세요.", "warn"); return; }
+  // 6자리 코드만 있으면 사전에서 시장 접미사를 붙인다 (야후·네이버 모두 접미사가 필요)
+  if (/^\d{6}$/.test(sym)) {
+    const hit = (KR_TICKERS_RAW.split(",").find((kv) => kv.split("|")[1] && kv.split("|")[1].startsWith(sym + ".")) || "").split("|")[1];
+    if (hit) sym = hit;
+  }
   const lastClose = chartState.data ? chartState.data.lastPrice : null;
   $("btnFund").disabled = true;
   $("tagFund").textContent = "수집 중…";
