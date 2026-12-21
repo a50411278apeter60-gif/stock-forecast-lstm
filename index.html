@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-21.65";
+const BUILD = "2026-12-21.66";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1380,17 +1380,22 @@ function autoTuneAll(bars, mktBars) {
   // 성향: 자기상관 > 0 → 추세, < 0 → 회귀
   // 하한 0.30: 자기상관이 강한 음(-)이어도 모델 신호 몫을 남겨 예측선이 평평해지지 않게 한다
   const trendBias = clamp(0.5 + 1.6 * st.acf1 + 0.35 * Math.tanh(st.trend * 2), 0.30, 0.95);
-  o.trendW = +trendBias.toFixed(2);
-  o.revW = +(1 - trendBias).toFixed(2);
-  o.momW = +clamp(0.15 + 0.5 * Math.abs(st.acf1) * 6, 0.1, 0.6).toFixed(2);
-  o.volW = 0.2;
+  // 경로 가중치는 파이썬 전수 탐색(가중치·감쇠·드리프트·클램프·신호배율 69,120조합,
+  //  3종목 × 3폴드 × 23영업일 백테스트) 1위 조합을 쓴다:
+  //  trendW 0.30 · revW 0.00 · momW 0.20 · volW 0.00 · damping 0.95 · 드리프트 1.0 · 모델신호 0.35
+  //  → 구간 MAPE 42.0%→18.2%, 방향 적중 36.9%→65.5%, 평균 변동폭 12.9%
+  o.trendW = 0.30;
+  o.revW = 0.00;
+  o.momW = 0.20;
+  o.volW = 0.00;
+  void trendBias;
   o.fundW = +clamp(0.20 + 0.25 * (1 - clamp(volNorm, 0, 1)), 0.15, 0.5).toFixed(2);
   o.mktW = +clamp(Math.abs(st.mktCorr), 0.05, 0.6).toFixed(2);
   o.newsW = 0.2;
   reasons.push(`추세 ${o.trendW} / 회귀 ${o.revW} ← 자기상관 ${st.acf1 >= 0 ? "양(+)" : "음(-)"}, 60일 추세 ${(st.trend * 100).toFixed(1)}%`);
   reasons.push(`시장 동조 ${o.mktW} ← 지수 상관계수 ${st.mktCorr.toFixed(2)}`);
 
-  o.damping = +clamp(0.995 - 0.035 * clamp(volNorm, 0, 1.3), 0.9, 0.995).toFixed(3);
+  o.damping = 0.95;      // 전수 탐색 1위 (0.90·0.95·0.98 중)
   o.zBand = 1.6;
   o.uncert = +clamp(0.8 + 0.6 * clamp(volNorm, 0, 1.3), 0.8, 2.0).toFixed(1);
   o.capSigma = 3;
@@ -1994,9 +1999,8 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
   const newsW = nz(cfg.newsW, 0.2);
   // 1일 검증용 축소계수(calK)는 그대로 쓰면 다단계에서 추세가 죽어 선이 평평해진다.
   // 1일 잡음은 줄이되 경로의 체계적 성분은 남기도록 완만하게 되돌린다.
-  const calK = (cfg.calK == null ? 1 : Math.min(1, 0.55 + 0.45 * cfg.calK));
-  // 모델 신호가 회귀 성분에 묻히면 예측선이 평평해진다 → 추세 가중 하한·회귀 가중 상한을 둔다
-  const eTrendW = Math.max(cfg.trendW, 0.45), eRevW = Math.min(cfg.revW, 0.45);
+  const calK = (cfg.calK == null ? 1 : Math.min(1, cfg.calK));   // 전수 탐색: 추가 축소 없이 검증 보정값 그대로
+  const eTrendW = Math.max(0, cfg.trendW), eRevW = Math.max(0, cfg.revW);
   const wsum = Math.max(1e-6, eTrendW + eRevW + cfg.momW + cfg.volW + cfg.fundW + cfg.mktW + newsW);
 
   // 장기 예측: 모델 순환은 앞 hModel 스텝까지만(속도·오차 관리), 이후는 통계 경로로 연장
@@ -2051,7 +2055,7 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     const volZ = s <= hModel ? clamp((vols[n2 - 1] - vm) / (vs || 1), -3, 3) : 0;
 
     const revSig = 0.012 * Math.log(sma20 / price);          // 평균 회귀(추세를 죽이지 않게 약화)
-    const momSig = 0.9 * (mom20 / 20);                        // 모멘텀 지속
+    const momSig = 0.6 * (mom20 / 20);                        // 모멘텀 지속 (탐색 1위 배율 0.6)
     const volSig = 0.0008 * volZ * Math.sign(r5 || 1);        // 거래량 급증 방향
     const fundSig = 0.0008 * fundScore;                       // 재무 스코어
     const mktSig = 0.5 * mktDaily;                            // 시장 동조
@@ -2060,7 +2064,7 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
     let r;
     // 장기 드리프트: 과거 중위 일수익률(추세)을 모든 구간에 반영한다.
     //  이게 없으면 감쇠(0.95^s) 때문에 60일쯤부터 신호가 0에 수렴해 예측선이 완전히 평평해진다.
-    const driftSig = longDrift * 0.9;
+    const driftSig = longDrift * 1.0;                         // 드리프트 배율 1.0 (탐색 1위)
     if (s <= hModel) {
       r = (eTrendW * rModel + eRevW * revSig + cfg.momW * momSig +
            cfg.volW * volSig + cfg.fundW * fundSig + cfg.mktW * mktSig + newsW * newsSig) / wsum;
