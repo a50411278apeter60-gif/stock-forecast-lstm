@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-21.62";
+const BUILD = "2026-12-21.63";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2453,9 +2453,14 @@ async function runPrediction() {
     const auto = $("autoTune").checked;
     log(`모드: <b>${auto ? "자동 조정" : "수동 조정"}</b> · backend ${tf.getBackend()}`);
     // 클릭 → 결과까지 메인 스레드가 얼마나 멈췄는지 측정 (?debug=1)
-    let lagAll = 0, lagTick = performance.now();
+    let lagAll = 0, lagTick = performance.now(), lagPhase = "시작";
     const lagAllIv = setInterval(() => { const nn = performance.now(); lagAll = Math.max(lagAll, nn - lagTick); lagTick = nn; }, 40);
-    const lagStop = () => { clearInterval(lagAllIv); if (DEBUG_MEM) log(`[lag] 실행 전체 최대 지연 ${Math.round(lagAll)}ms`, "mut"); };
+    window.__lagMark = (name) => {
+      const nn = performance.now();
+      if (DEBUG_MEM) log(`[lag] ${lagPhase} → ${name}: ${Math.round(lagAll)}ms`, lagAll > 300 ? "warn" : "mut");
+      lagAll = 0; lagTick = nn; lagPhase = name;
+    };
+    const lagStop = () => { clearInterval(lagAllIv); window.__lagMark("완료"); };
     window.__lagStop = lagStop;
 
     // 1) data — 미리 받아둔 값이 있으면 네트워크를 건너뛴다
@@ -2634,6 +2639,7 @@ async function runPrediction() {
     stageStop();
     $("btnRun").innerHTML = '<span class="spin"></span>학습 중…';
     log(`학습 표본 ${prep.trainCount} · 검증 ${prep.valCount} · 데이터 준비 완료 (구성원 공유)`, "mut");
+    if (window.__lagMark) window.__lagMark("데이터 준비");
     for (let mi = 0; mi < nModels; mi++) {
       const cfgM = { ...cfg, arch: archs[mi], lean: nModels > 1 };
       if (nModels > 1) cfgM.units = Math.max(10, Math.round(cfg.units * 0.5));
@@ -2662,6 +2668,8 @@ async function runPrediction() {
     }
     disposePrep(prep);
     memTag("학습 후");
+    if (window.__lagMark) window.__lagMark("학습+경로");
+    await yieldUI();
     if (modelStats.length > 1) {
       const avgMape = modelStats.reduce((a, b) => a + b.mape, 0) / modelStats.length;
       const avgDir = modelStats.reduce((a, b) => a + b.dir, 0) / modelStats.length;
@@ -2757,6 +2765,7 @@ async function runPrediction() {
       ["파라미터 수", metrics.nParams.toLocaleString()],
     ];
     $("diagTable").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+    if (window.__lagMark) window.__lagMark("검증·표");
 
     const dirTxt = (metrics.dirAcc * 100).toFixed(1) + "%";
     if (metrics.dirAcc > 0.6) log(`⚠ 방향 적중률 ${dirTxt} — 검증 구간이 짧으면 우연히 높게 나올 수 있습니다.`, "warn");
