@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-21.63";
+const BUILD = "2026-12-21.64";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1606,8 +1606,20 @@ ${mulberry32.toString()}
 ${hashSeed.toString()}
 ${makeOptimizer.toString()}
 ${buildModel.toString()}
+let W_MODEL = null;
 self.onmessage = async (e) => {
   const d = e.data;
+  if (d.type === "predict") {                 // 학습이 끝난 모델로 예측만 대신 (메인 스레드 프리징 제거)
+    try {
+      const t = tf.tensor3d(d.data, d.shape);
+      const v = tf.tidy(() => W_MODEL.predict(t).dataSync()[0]);
+      t.dispose();
+      self.postMessage({ type: "pred", id: d.id, value: v });
+    } catch (err) {
+      self.postMessage({ type: "pred", id: d.id, error: String((err && err.message) || err) });
+    }
+    return;
+  }
   try {
     await tf.setBackend("cpu");
     await tf.ready();
@@ -1620,6 +1632,7 @@ self.onmessage = async (e) => {
     const xv = tf.tensor3d(d.xv, d.xvShape), yv = tf.tensor2d(d.yv, d.yvShape);
     const cfg = d.cfg;
     const model = buildModel("main39", cfg, seqLen, nf);
+    W_MODEL = model;
     model.compile({ optimizer: makeOptimizer(cfg.opt, Math.pow(10, cfg.lrExp)), loss: "meanSquaredError" });
     const t0 = performance.now();
     const bs = d.bs;
@@ -1661,10 +1674,11 @@ self.onmessage = async (e) => {
     const ws = model.getWeights();
     const weights = ws.map((t) => t.dataSync());
     const shapes = ws.map((t) => t.shape);
+    const vpred = tf.tidy(() => model.predict(xv).dataSync());   // 검증 예측도 워커에서
     self.postMessage({
-      type: "done", weights, shapes, bestVal, bestEpoch, epochsRun,
+      type: "done", weights, shapes, bestVal, bestEpoch, epochsRun, preds: vpred,
       secs: (performance.now() - t0) / 1000,
-    }, weights.map((a) => a.buffer));
+    }, weights.map((a) => a.buffer).concat([vpred.buffer]));
   } catch (err) {
     self.postMessage({ type: "error", message: String((err && err.message) || err) });
   }
@@ -1675,15 +1689,21 @@ self.onmessage = async (e) => {
 async function fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onBatch }) {
   const url = URL.createObjectURL(new Blob([trainWorkerSource()], { type: "text/javascript" }));
   const w = new Worker(url);
-  // dataSync()는 CPU 백엔드에서 원본 버퍼를 그대로 돌려줄 수 있어(텐서들이 같은 버퍼를 공유),
-  // 전송(transfer)하려면 반드시 복사본을 만들어야 한다.
   const xs = new Float32Array(prep.xs.dataSync()), ys = new Float32Array(prep.ys.dataSync());
   const xv = new Float32Array(prep.xv.dataSync()), yv = new Float32Array(prep.yv.dataSync());
+  const predWait = new Map();
+  let predId = 0;
+  const close = () => { try { w.terminate(); } catch (e) {} URL.revokeObjectURL(url); };
   try {
-    return await new Promise((resolve, reject) => {
+    const out = await new Promise((resolve, reject) => {
       w.onerror = (ev) => reject(new Error((ev && ev.message) || "워커 오류"));
       w.onmessage = (ev) => {
         const m = ev.data || {};
+        if (m.type === "pred") {
+          const pr = predWait.get(m.id);
+          if (pr) { predWait.delete(m.id); if (m.error) pr.reject(new Error(m.error)); else pr.resolve(m.value); }
+          return;
+        }
         if (m.type === "batch") { if (onBatch) onBatch(m.b, m.steps, m.ms); return; }
         if (m.type === "epoch") { if (onEpoch) onEpoch(m.ep, m.tot, m.loss, m.vloss); return; }
         if (m.type === "error") { reject(new Error(m.message)); return; }
@@ -1696,9 +1716,19 @@ async function fitInWorker({ prep, cfg, seqLen, nf, bs, trainCount, onEpoch, onB
         cfg, seqLen, nf, bs, trainCount, seed: RUN_SEED,
       }, [xs.buffer, ys.buffer, xv.buffer, yv.buffer]);
     });
-  } finally {
-    try { w.terminate(); } catch (e) {}     // 학습이 끝나면 워커 메모리(약 40MB)를 즉시 회수
-    URL.revokeObjectURL(url);
+    // 학습이 끝난 워커는 그대로 두고, 경로 계산용 1스텝 예측을 비동기로 부탁한다
+    const predict = (win, len) => new Promise((resolve, reject) => {
+      const id = ++predId;
+      predWait.set(id, { resolve, reject });
+      const cols = win[0].length;
+      const flat = new Float32Array(len * cols);
+      for (let i = 0; i < len; i++) flat.set(win[i], i * cols);
+      w.postMessage({ type: "predict", id, data: flat, shape: [1, len, cols] }, [flat.buffer]);
+    });
+    return { ...out, predict, close };
+  } catch (e) {
+    close();
+    throw e;
   }
 }
 
@@ -1721,6 +1751,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   const patience = Math.max(4, Math.round(cfg.epochs * 0.25));
   const t0 = performance.now();
   let bestVal = Infinity, bestEpoch = 0, sinceBest = 0, epochsRun = 0, secs = 0;
+  let workerPreds = null, workerPredict = null, closeWorker = null;
 
   // 1) CPU 백엔드면 워커에서 학습 → 화면이 멈추지 않는다
   let trained = false;
@@ -1735,6 +1766,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
       } finally { clearInterval(lagIv); }
       if (DEBUG_MEM) log(`[worker] 화면 최대 지연 ${Math.round(lagMax)}ms`, "mut");
       model.setWeights(r.shapes.map((sh, i) => tf.tensor(r.weights[i], sh)));
+      workerPreds = r.preds; workerPredict = r.predict; closeWorker = r.close;
       bestVal = r.bestVal; bestEpoch = r.bestEpoch; epochsRun = r.epochsRun; secs = r.secs;
       trained = true;
       if (DEBUG_MEM) log(`[worker] 학습 완료 ${secs.toFixed(1)}초 · ${epochsRun}에폭 · 최고 val ${bestVal.toFixed(6)}`, "mut");
@@ -1785,7 +1817,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   }
 
   // ---- validation metrics (1-step ahead) ----
-  const preds = tf.tidy(() => model.predict(xv).dataSync());
+  const preds = workerPreds || tf.tidy(() => model.predict(xv).dataSync());
   let mapeSum = 0, dirHit = 0, dirTot = 0, absErrSum = 0, baseSum = 0;
   const resid = [];
   for (let i = 0; i < valCount; i++) {
@@ -1827,6 +1859,8 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
     mape: mapeCal,
     mapeRaw: mapeSum / Math.max(1, valCount),
     calK,
+    predictFn: workerPredict,
+    closeWorker,
     baselineMape: baseSum / Math.max(1, valCount),
     bestEpoch,
     mae: absErrSum / Math.max(1, valCount),
@@ -1991,12 +2025,14 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
       const n = Ms.length;
       const win = Ms.slice(n - seqLen, n);
       if (win.length < seqLen) break;
-      rModel = tf.tidy(() => {
-        const inp = tf.tensor3d([win], [1, seqLen, win[0].length]);
-        const p = model.predict(inp);
-        const v = p.dataSync()[0];
-        return v;
-      }) * retStd * calK;
+      const rawPred = extra.predictFn
+        ? await extra.predictFn(win, seqLen)
+        : tf.tidy(() => {
+          const inp = tf.tensor3d([win], [1, seqLen, win[0].length]);
+          const p = model.predict(inp);
+          return p.dataSync()[0];
+        });
+      rModel = rawPred * retStd * calK;
     }
 
     const closes = ext.map((b) => b.c);
@@ -2063,6 +2099,20 @@ function fundScoreFromWeights() {
 const chartState = { data: null };
 function drawChart() {
   const cv = $("chart");
+  if (!cv.dataset.pickBound) {
+    cv.dataset.pickBound = "1";
+    const pick = (ev) => {
+      const gm = chartState.geom; if (!gm) return;
+      const r = cv.getBoundingClientRect();
+      const px = (ev.touches && ev.touches[0] ? ev.touches[0].clientX : ev.clientX) - r.left;
+      const t = (px - gm.padL) / Math.max(1, gm.plotW);
+      chartState.inspect = Math.round(Math.max(0, Math.min(1, t)) * (gm.total - 1));
+      drawChart();
+    };
+    cv.style.cursor = "crosshair";
+    cv.addEventListener("click", pick);
+    cv.addEventListener("touchstart", pick, { passive: true });
+  }
   const data = chartState.data;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const W = cv.clientWidth, H = cv.clientHeight;
@@ -2117,11 +2167,19 @@ function drawChart() {
   }
   // x labels
   const allDates = hist.dates.concat(fc.dates);
-  const stepX = Math.max(1, Math.floor(total / 6));
+  // 폭에 맞춰 날짜 눈금을 최대한 촘촘히 (라벨이 겹치지 않는 선에서)
+  const nLabels = Math.max(3, Math.min(total, Math.floor(plotW / 52) + 1));
+  const stepX = Math.max(1, Math.round((total - 1) / Math.max(1, nLabels - 1)));
   g.textAlign = "center"; g.textBaseline = "top"; g.fillStyle = "#5f6d87";
   for (let i = 0; i < total; i += stepX) {
     const d = allDates[i]; if (!d) continue;
-    g.fillText(`${d.getMonth() + 1}/${d.getDate()}`, x(i), H - padB + 8);
+    const md = `${d.getMonth() + 1}/${d.getDate()}`;
+    const yr = (i === 0 || d.getMonth() === 0) ? String(d.getFullYear()).slice(2) + "." : "";
+    g.fillText(yr + md, x(i), H - padB + 8);
+  }
+  if (total > 1 && (total - 1) % stepX !== 0) {      // 마지막 날짜는 항상 표시
+    const d = allDates[total - 1];
+    if (d) { g.textAlign = "right"; g.fillText(`${d.getMonth() + 1}/${d.getDate()}`, x(total - 1), H - padB + 8); }
   }
 
   // confidence band
@@ -2206,6 +2264,28 @@ function drawChart() {
   // last actual marker
   const lx = x(nH - 1), ly = y(hist.closes[nH - 1]);
   g.beginPath(); g.arc(lx, ly, 3.4, 0, Math.PI * 2); g.fillStyle = "#4ee6b8"; g.fill();
+
+  // 클릭·터치한 지점의 날짜/가격 표시
+  const insp = chartState.inspect;
+  if (insp != null && insp >= 0 && insp < total) {
+    const i = insp, xx = x(i), isFc = i >= nH;
+    const v = isFc ? fc.path[i - nH] : hist.closes[i];
+    const d = allDates[i];
+    g.strokeStyle = "rgba(255,255,255,.4)"; g.lineWidth = 1; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(xx, padT); g.lineTo(xx, padT + plotH); g.stroke(); g.setLineDash([]);
+    if (d && Number.isFinite(v)) {
+      const txt = `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, "0")}.${String(d.getDate()).padStart(2, "0")} · ${fmtPrice(v)}${isFc ? " 예측" : ""}`;
+      g.font = "600 11.5px ui-monospace, monospace";
+      const tw2 = g.measureText(txt).width + 12;
+      const bx2 = Math.max(padL, Math.min(W - padR - tw2, xx - tw2 / 2));
+      g.fillStyle = "rgba(10,16,28,.94)"; g.strokeStyle = "rgba(255,255,255,.24)";
+      roundRect(g, bx2, padT + 2, tw2, 20, 6); g.fill(); g.stroke();
+      g.fillStyle = "#dfe7f5"; g.textAlign = "left"; g.textBaseline = "middle";
+      g.fillText(txt, bx2 + 6, padT + 12);
+    }
+    g.beginPath(); g.arc(xx, y(v), 3.6, 0, Math.PI * 2);
+    g.fillStyle = isFc ? "#ff6b6b" : "#4ee6b8"; g.fill();
+  }
 
   chartState.geom = { padL, padR, padT, padB, plotW, plotH, total, nH, nF, lo, hi, W, H };
 }
@@ -2661,9 +2741,10 @@ async function runPrediction() {
       const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
       paths.push(await forecastPath(model, bars, sc, cfgM, h, mm.retStd, {
         fundScore: fundScoreFromWeights(), mktDaily, avgVol,
-        auxCols, newsScore: S.newsSent,
+        auxCols, newsScore: S.newsSent, predictFn: mm.predictFn,
       }));
       model.dispose();
+      if (mm.closeWorker) { try { mm.closeWorker(); } catch (e) {} }
       if (nModels > 1) log(`모델 ${mi + 1}/${nModels} (${(ARCH_LIST.find(([k]) => k === archs[mi]) || ["", archs[mi]])[1]}) · 검증 MAPE ${(mm.mape * 100).toFixed(2)}% · ${mm.secs.toFixed(1)}초`, "mut");
     }
     disposePrep(prep);
