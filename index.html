@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-21.66";
+const BUILD = "2026-12-21.67";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2042,7 +2042,8 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
           const p = model.predict(inp);
           return p.dataSync()[0];
         });
-      rModel = rawPred * retStd * calK;
+      if (s === 1 && DEBUG_MEM) log(`[path] rawPred ${rawPred} · retStd ${(+retStd).toFixed(5)} · calK ${calK}`, "mut");
+      rModel = (Number.isFinite(rawPred) ? rawPred : 0) * retStd * calK;   // NaN이면 경로 전체가 0이 되므로 방어
     }
 
     const closes = ext.map((b) => b.c);
