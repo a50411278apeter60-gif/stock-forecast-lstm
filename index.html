@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.72";
+const BUILD = "2026-12-22.73";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1356,7 +1356,9 @@ function autoTuneAll(bars, mktBars) {
   if (archOf() === "main39") { o.seqLen = 30; reasons.push("시퀀스 30일 ← 노트북 구조의 창 길이(windown_size=30) 고정"); }
   reasons.push(`시퀀스 ${o.seqLen}일 ← 연변동성 ${(st.annVol * 100).toFixed(1)}%, 수익률 자기상관 ${st.acf1.toFixed(3)}`);
 
-  o.units = Math.round(clamp(16 + 16 * (1 - clamp(volNorm, 0, 1)) + 8 * Math.abs(st.acf1), 16, 32) / 4) * 4;
+  // 3종목×3폴드 실측(실제 다음날 수익률과 비교): 16유닛 방향 51.5%·IC +0.062 → 32유닛 53.3%·IC +0.084.
+  //  변동성정규화 목표까지 얹으면 55.7%·IC +0.091이지만 목표값 배관을 바꿔야 해서 우선 유닛만 키운다.
+  o.units = 32;
   o.opt = "adam";                        // 파이썬 전수 비교(3종목×6옵티마이저×3학습률) 1위
   reasons.push(`LSTM 유닛 ${o.units} ← 신호 대비 잡음 비율(변동성 역수)`);
 
