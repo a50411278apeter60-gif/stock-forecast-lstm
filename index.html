@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.68";
+const BUILD = "2026-12-22.69";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1677,9 +1677,12 @@ self.onmessage = async (e) => {
       if (sinceBest >= patience) break;
     }
     const ws = model.getWeights();
-    const weights = ws.map((t) => t.dataSync());
+    // ⚠ CPU 백엔드의 dataSync()는 텐서 원본 버퍼를 그대로 돌려줄 수 있다.
+    //    그 버퍼를 transfer하면 '워커 안 모델'의 가중치까지 분리(detach)되어
+    //    이후 1스텝 예측이 전부 NaN이 된다 → 반드시 복사본을 만들어 넘긴다.
+    const weights = ws.map((t) => new Float32Array(t.dataSync()));
     const shapes = ws.map((t) => t.shape);
-    const vpred = tf.tidy(() => model.predict(xv).dataSync());   // 검증 예측도 워커에서
+    const vpred = new Float32Array(tf.tidy(() => model.predict(xv).dataSync()));   // 검증 예측도 워커에서
     self.postMessage({
       type: "done", weights, shapes, bestVal, bestEpoch, epochsRun, preds: vpred,
       secs: (performance.now() - t0) / 1000,
