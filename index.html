@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.82";
+const BUILD = "2026-12-22.83";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1049,7 +1049,7 @@ async function fetchFundamentalsKeyless(symbol, lastClose, exchange) {
 
   const saved = readPersistedFundamentals(symbol) || (() => {
     const old = cacheGet(ckey, 1e15);        // 만료된 캐시라도 마지막 값으로 사용
-    return old && old.values ? { values: old.values, raw: old.raw, asOf: old.asOf, via: old.via, ts: 0 } : null;
+    return old && old.values ? { values: old.values, raw: old.raw, asOf: old.asOf, via: old.via, series: old.series || [], ts: 0 } : null;
   })();
   if (!saved) return multi;
 
@@ -1057,7 +1057,7 @@ async function fetchFundamentalsKeyless(symbol, lastClose, exchange) {
   const fresh = await Promise.race([multi.catch(() => null), new Promise((r) => setTimeout(() => r(null), 5000))]);
   if (fresh) return fresh;
   const v = applyPriceRatios(saved.values, saved.raw, lastClose);
-  return { values: v, via: "저장값", asOf: saved.asOf, count: Object.keys(v).length, stale: true, savedAt: saved.ts };
+  return { values: v, via: "저장값", asOf: saved.asOf, series: saved.series || [], count: Object.keys(v).length, stale: true, savedAt: saved.ts };
 }
 
 /* 시장 대비 베타 (가격 데이터에서 계산, 키 불필요) */
@@ -1212,6 +1212,13 @@ function priceFeatures(bars) {
 
 const g1 = (v) => clamp(v, -1, 1);
 /* 모델 입력용 4개 요약 재무 피처 */
+function adoptFundSeries(f) {
+  const ser = f && Array.isArray(f.series) ? f.series : [];
+  FUND_SERIES = ser.length >= 2 ? ser.slice().sort((a, b) => a.year - b.year) : [];
+  if (FUND_SERIES.length) log(`재무 시계열 ${FUND_SERIES.length}개 연도 확보 (${FUND_SERIES[0].year}~${FUND_SERIES[FUND_SERIES.length - 1].year}) → 학습은 각 시점에 공시된 값만 사용`, "mut");
+  else log("재무 시계열 없음 · 최신 스냅샷만 반영(연도별 실적을 못 받음)", "warn");
+  return FUND_SERIES.length;
+}
 let FUND_SERIES = [];   // [{year, rev, opm, debt, roe, eps, bps}] — 공시된 회계연도 실적만
 function fundColumnsAt(date, close) {
   if (!FUND_SERIES.length) return fundColumns();
@@ -2748,6 +2755,7 @@ async function runPrediction() {
         fundBg = false;
         if (v && v.count) {
           if ($("autoTune").checked || !FUND_MANUAL) applyFundValues(v.values);
+          adoptFundSeries(v);
           setFundTag(v.count, `기준 ${v.asOf} · ${v.via}`);
           $("fundHint").textContent = FUND_HINT_TEXT;
           PREP.fund = v;
@@ -2840,6 +2848,11 @@ async function runPrediction() {
     const startIdx = Math.max(60, bars.length - W);
     const workStart = Math.max(0, startIdx - 80);            // 지표 워밍업만 남기고 잘라 메모리 절약
     const wb = bars.slice(workStart);
+    if (wantFund && !FUND_SERIES.length) {
+      stage("② 재무제표 연도별 실적 확인 중");
+      try { await Promise.race([fundP.catch(() => null), new Promise((r) => setTimeout(r, 6000))]); } catch (e) {}
+      if (!FUND_SERIES.length && PREP.fund && PREP.fund.series) adoptFundSeries(PREP.fund);
+    }
     let { M, ret } = buildMatrix(wb, auxCols ? auxCols.slice(workStart) : null);
     ret._closes = wb.map((b) => b.c);
     const off = workStart;
@@ -3091,6 +3104,7 @@ async function warmSymbol(q) {
     const pick = (x) => (x.status === "fulfilled" ? x.value : null);
     const mktV = pick(settled[0]), fundV = pick(settled[1]), auxV = pick(settled[2]);
     if (fundV && fundV.count) {
+      adoptFundSeries(fundV);
       if ($("autoTune").checked || !FUND_MANUAL) applyFundValues(fundV.values);
       setFundTag(fundV.count, `기준 ${fundV.asOf} · ${fundV.via}`);
       $("fundHint").textContent = FUND_HINT_TEXT;
@@ -3230,9 +3244,7 @@ async function loadFundamentals() {
   try {
     const f = await fetchFundamentalsKeyless(sym, lastClose, (chartState.data && chartState.data.meta && chartState.data.meta.exchange) || "");
     if (!f.count) throw new Error("재무 항목을 찾지 못했습니다");
-    FUND_SERIES = Array.isArray(f.series) && f.series.length >= 2 ? f.series.slice().sort((a, b) => a.year - b.year) : [];
-    if (!FUND_SERIES.length) log("재무 시계열 없음 · 최신 스냅샷만 반영(연도별 실적을 못 받음)", "warn");
-    if (FUND_SERIES.length) log(`재무 시계열 ${FUND_SERIES.length}개 연도 확보 (${FUND_SERIES[0].year}~${FUND_SERIES[FUND_SERIES.length - 1].year}) → 학습은 각 시점에 공시된 값만 사용`, "mut");
+    adoptFundSeries(f);
     const n = applyFundValues(f.values);
     log(f.stale
       ? `마지막 저장값 ${n}개 항목 사용 (기준 ${f.asOf}) · 최신값은 백그라운드에서 갱신 중`
