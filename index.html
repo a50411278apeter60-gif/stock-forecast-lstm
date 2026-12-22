@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.74";
+const BUILD = "2026-12-22.75";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1353,6 +1353,11 @@ function autoTuneAll(bars, mktBars) {
   const o = {};
 
   o.seqLen = Math.round(clamp(30 - 12 * (volNorm - 0.4) + 10 * Math.abs(st.acf1), 16, 48));
+  if (archOf() === "nb") {
+    o.seqLen = 20; o.units = 16; o.dropout = 0; o.epochs = 50;
+    o.optimizer = "adam"; o.lr = 0.0005; o.batch = 32;
+    reasons.push("노트북 02 방식 ← Conv1D+LSTM · Huber · Adam 0.0005 · 창 20일 · 배치 32");
+  }
   if (archOf() === "main39") { o.seqLen = 30; reasons.push("시퀀스 30일 ← 노트북 구조의 창 길이(windown_size=30) 고정"); }
   reasons.push(`시퀀스 ${o.seqLen}일 ← 연변동성 ${(st.annVol * 100).toFixed(1)}%, 수익률 자기상관 ${st.acf1.toFixed(3)}`);
 
@@ -1419,7 +1424,7 @@ function autoTuneAll(bars, mktBars) {
 /* =====================================================================
    MODEL — LSTM (Keras 계열 아키텍처를 tf.js로 구현)
    ===================================================================== */
-function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
+function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride, priceTarget) {
   const nf = Ms[0].length;
   const step = Math.max(1, Math.round(stride || 1));
   const idx = [];
@@ -1444,6 +1449,7 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
     for (let k = t - 19; k <= t; k++) { const v = rets[k]; if (Number.isFinite(v)) { s2 += v * v; c2++; } }
     const v20 = c2 ? Math.sqrt(s2 / c2) : retStd;
     VOL[i] = v20 || retStd;
+    if (priceTarget) { VOL[i] = 1; Y[i] = (Ms[t + 1] ? Ms[t + 1][0] : Ms[t][0]); continue; }
     Y[i] = rets[t + 1] / (VOL[i] || retStd);
   }
   return { X, Y, VOL, count, nf, idx };
@@ -1451,6 +1457,7 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
 
 /* ---------------- 모델 구조 (여러 구조를 결합해 성능 비교 후 기본값 결정) ---------------- */
 const ARCH_LIST = [
+  ["nb", "노트북 02 · Conv1D+LSTM(가격)"],
   ["main39", "노트북 구조 (LSTM 30 → LSTM 64 → Dense · RMSprop) ★기본"],
   ["ensemble3", "3종 앙상블 (LSTM+Dense · CNN+LSTM · SimpleRNN)"],
   ["hybrid", "LSTM + Dense 결합"],
@@ -1462,8 +1469,8 @@ const ARCH_LIST = [
   ["lstm", "LSTM 기본"],
 ];
 function archOf() {
-  const v = localStorage.getItem("sf_arch") || "main39";
-  return ARCH_LIST.some(([k]) => k === v) ? v : "main39";
+  const v = localStorage.getItem("sf_arch") || "nb";
+  return ARCH_LIST.some(([k]) => k === v) ? v : "nb";
 }
 // 옵티마이저 선택 (tfjs가 실제로 제공하는 것만)
 function makeOptimizer(name, lr) {
@@ -1477,6 +1484,15 @@ function makeOptimizer(name, lr) {
 }
 
 function buildModel(arch, cfg, seqLen, nf) {
+  if (arch === "nb") {
+    // 노트북(02-LSTM-stock-forecasting)과 동일한 구조
+    const m = tf.sequential();
+    m.add(tf.layers.conv1d({ filters: 32, kernelSize: 5, padding: "causal", activation: "relu", inputShape: [seqLen, nf] }));
+    m.add(tf.layers.lstm({ units: 16, activation: "tanh" }));
+    m.add(tf.layers.dense({ units: 16, activation: "relu" }));
+    m.add(tf.layers.dense({ units: 1 }));
+    return m;
+  }
   const units = Math.max(8, Math.round(cfg.units));
   const drop = cfg.dropout;
   const lean = !!cfg.lean;                       // 앙상블 구성원은 조금 가볍게 (속도)
@@ -1571,6 +1587,32 @@ function buildModel(arch, cfg, seqLen, nf) {
 /* 학습 데이터는 한 번만 만든다. 앙상블은 모델 수만큼 같은 텐서를 재사용하므로
    시퀀스 생성·텐서 변환 비용이 1회로 줄고, 메모리도 모델 수만큼 늘지 않는다. */
 function prepareTrain(Ms, rets, seqLen, tFrom, tTo, cfg) {
+  // ── 노트북 02 방식: 종가만 MinMax(0~1), 창 20일, 목표 = 다음 종가 ──
+  if (cfg && cfg.arch === "nb") {
+    const closes = rets._closes;
+    const trEnd = Math.max(30, Math.floor(closes.length * 0.8));
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < trEnd; i++) { const c = closes[i]; if (Number.isFinite(c)) { mn = Math.min(mn, c); mx = Math.max(mx, c); } }
+    if (!Number.isFinite(mn) || !Number.isFinite(mx) || mx <= mn) { mn = 0; mx = 1; }
+    const range = (mx - mn) || 1;
+    const MsP = closes.map((c) => [(c - mn) / range]);
+    const W = 20;
+    const seq = makeSequences(MsP, rets, W, tFrom, tTo, 1, 1, true);
+    const valCount = Math.max(8, Math.round(seq.count * cfg.valSplit));
+    const trainCount = seq.count - valCount;
+    if (trainCount < 30) throw new Error("학습 샘플 부족 (" + trainCount + "개)");
+    const slice = (arr, from, len) => arr.subarray(from, from + len);
+    const prep = {
+      retStd: 1, stride: 1, trainCount, valCount, nf: 1, idx: seq.idx,
+      nb: { mn, mx, range, W, closes }, vol: null, volLast: 1,
+      xs: tf.tensor3d(slice(seq.X, 0, trainCount * W), [trainCount, W, 1]),
+      ys: tf.tensor2d(slice(seq.Y, 0, trainCount), [trainCount, 1]),
+      xv: tf.tensor3d(slice(seq.X, trainCount * W, valCount * W), [valCount, W, 1]),
+      yv: tf.tensor2d(slice(seq.Y, trainCount, valCount), [valCount, 1]),
+    };
+    seq.X = null; seq.Y = null; seq.VOL = null;
+    return prep;
+  }
   const retStd = (() => {
     let s = 0, c = 0;
     for (let t = tFrom; t <= tTo; t++) { s += rets[t + 1] ** 2; c++; }
@@ -1662,11 +1704,11 @@ self.onmessage = async (e) => {
     const cfg = d.cfg;
     const model = buildModel("main39", cfg, seqLen, nf);
     W_MODEL = model;
-    model.compile({ optimizer: makeOptimizer(cfg.opt, Math.pow(10, cfg.lrExp)), loss: "meanSquaredError" });
+    model.compile({ optimizer: makeOptimizer(cfg.opt, Math.pow(10, cfg.lrExp)), loss: ((typeof cfg !== "undefined" && cfg && cfg.lossKind === "huber")) ? tf.losses.huberLoss : "meanSquaredError" });
     const t0 = performance.now();
     const bs = d.bs;
     const steps = Math.max(1, Math.ceil(n / bs));
-    const patience = Math.max(4, Math.round(cfg.epochs * 0.25));
+    const patience = cfg.arch === "nb" ? 10 : Math.max(4, Math.round(cfg.epochs * 0.25));
     const rnd = Math.random;
     const rowLen = seqLen * nf;
     let bestVal = Infinity, bestEpoch = 0, sinceBest = 0, epochsRun = 0;
@@ -1771,10 +1813,11 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   const seq = { idx: seqIdx };
 
   const arch = cfg.arch || archOf();
+  cfg.lossKind = arch === "nb" ? "huber" : "mse";
   const isNote = arch === "main39";
   // 학습은 워커에서 돌린다 → 메인 스레드가 비어 화면이 멈추지 않는다(모바일 랙 해결).
   // 워커 안에서도 시드·셔플 순서를 고정했으므로 같은 조건이면 결과가 같다(재현성).
-  const USE_WORKER_TRAIN = isNote && typeof Worker !== "undefined";
+  const USE_WORKER_TRAIN = (isNote || cfg.arch === "nb") && typeof Worker !== "undefined";
   // 워커로 학습하면 메인 스레드에는 모델이 필요 없다(예측도 워커가 함).
   //  → 모델 생성·가중치 주입에서 생기던 ~1초 프리징을 없앤다.
   let model = null, nParams = 0;
@@ -1783,7 +1826,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
     nParams = model.countParams();
     if (DEBUG_MEM) log(`[dbg] seed ${hashSeed(RUN_SEED)} · cfg ${hashSeed(JSON.stringify(cfg))} · 초기 가중치합 ${wsum(model).toFixed(6)}`, "mut");
   }
-  const bs = isNote ? 16 : cfg.batch;
+  const bs = cfg.arch === "nb" ? 32 : (isNote ? 16 : cfg.batch);
   const steps = Math.max(1, Math.ceil(trainCount / bs));
   const patience = Math.max(4, Math.round(cfg.epochs * 0.25));
   const t0 = performance.now();
@@ -1856,6 +1899,13 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
 
   // ---- validation metrics (1-step ahead) ----
   const preds = workerPreds || (model ? tf.tidy(() => model.predict(xv).dataSync()) : new Float32Array(valCount));
+  if (cfg.arch === "nb" && prep.nb) {
+    const nb = prep.nb, cl = nb.closes;
+    for (let i = 0; i < valCount; i++) {
+      const t = seq.idx[trainCount + i];
+      preds[i] = Math.log(Math.max(1e-9, nb.mn + preds[i] * nb.range) / Math.max(1e-9, cl[t]));
+    }
+  }
   let mapeSum = 0, dirHit = 0, dirTot = 0, absErrSum = 0, baseSum = 0;
   const resid = [];
   for (let i = 0; i < valCount; i++) {
@@ -1893,11 +1943,20 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
   let calK = CAL_K, mapeCal = mapeSum / Math.max(1, valCount);
   try { mapeCal = mapeAt(0, valCount, calK); } catch (e) { calK = 1; mapeCal = mapeSum / Math.max(1, valCount); }
 
+  let predictOut = workerPredict;
+  if (cfg.arch === "nb" && prep.nb && workerPredict) {
+    const nb = prep.nb;
+    predictOut = async (win, len) => {
+      const pScaled = await workerPredict(win, len);
+      const pPrev = nb.mn + win[len - 1][0] * nb.range, pPred = nb.mn + pScaled * nb.range;
+      return Math.log(Math.max(1e-9, pPred) / Math.max(1e-9, pPrev));
+    };
+  }
   const metrics = {
     mape: mapeCal,
     mapeRaw: mapeSum / Math.max(1, valCount),
     calK,
-    predictFn: workerPredict,
+    predictFn: predictOut,
     closeWorker,
     baselineMape: baseSum / Math.max(1, valCount),
     bestEpoch,
