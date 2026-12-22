@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.81";
+const BUILD = "2026-12-22.82";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1993,6 +1993,7 @@ async function trainModel(prep, rets, seqLen, cfg, onEpoch, onBatch) {
     mapeRaw: mapeSum / Math.max(1, valCount),
     calK,
     predictFn: predictOut,
+    nb: (cfg.arch === "nb" && prep.nb) ? prep.nb : null,
     closeWorker,
     baselineMape: baseSum / Math.max(1, valCount),
     bestEpoch,
@@ -2168,8 +2169,19 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
         return out;
       });
       if (s === 1 && DEBUG_MEM) log(`[path] 창 정리 · 비정상값 ${badVals}개 / ${seqLen * (win[0] || []).length}`, badVals ? "warn" : "mut");
+      // 노트북 모델(nb)은 종가 1열 × 20일 창을 기대한다. 26피처 창을 그대로 주면
+      // "expected lstm_LSTM1_input to have shape [null,20,1] but got [1,20,26]" 오류가 난다.
+      // ext에는 직전 예측값이 이미 봉으로 합쳐져 있으므로(자기회귀) 거기서 종가만 뽑아 MinMax 한다.
+      let predWin = win, predLen = seqLen;
+      if (extra.nb) {
+        const W = extra.nb.W;
+        const tail = ext.slice(-W);
+        if (tail.length < W) break;
+        predWin = tail.map((b) => [(b.c - extra.nb.mn) / extra.nb.range]);
+        predLen = W;
+      }
       const rawPred = extra.predictFn
-        ? await extra.predictFn(win, seqLen)
+        ? await extra.predictFn(predWin, predLen)
         : tf.tidy(() => {
           const inp = tf.tensor3d([win], [1, seqLen, win[0].length]);
           const p = model.predict(inp);
@@ -2886,7 +2898,7 @@ async function runPrediction() {
       const avgVol = bars.slice(-20).reduce((a, b) => a + b.v, 0) / 20;
       paths.push(await forecastPath(model, bars, sc, cfgM, h, mm.volLast || mm.retStd, {
         fundScore: fundScoreFromWeights(), mktDaily, avgVol,
-        auxCols, newsScore: S.newsSent, predictFn: mm.predictFn,
+        auxCols, newsScore: S.newsSent, predictFn: mm.predictFn, nb: mm.nb || null,
       }));
       if (model) model.dispose();
       if (mm.closeWorker) { try { mm.closeWorker(); } catch (e) {} }
