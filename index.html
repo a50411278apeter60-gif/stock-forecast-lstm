@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.83";
+const BUILD = "2026-12-22.85";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -962,7 +962,15 @@ function parseNaverFinance(json, lastClose) {
   const asOf = /^\d{6}$/.test(lastKey)
     ? `${lastKey.slice(0, 4)}-${lastKey.slice(4, 6)}-31`
     : String(lastKey).replace(/\./g, "-");
-  return { values: out, raw, asOf, count: Object.keys(out).length };
+
+  // 연도별 시계열(확정 실적만): 학습 시 각 봉 날짜에 '이미 공시된' 회계연도 값만 쓰기 위함
+  const yr = (k) => { const d2 = String(k).replace(/[^0-9]/g, ""); return d2.length >= 4 ? +d2.slice(0, 4) : 0; };
+  const mapOf = (ser) => { const o2 = {}; if (ser) ser.forEach((x) => { o2[x.k] = x.v; }); return o2; };
+  const rM = mapOf(rev), oM = mapOf(opm), dM = mapOf(debt), roM = mapOf(roe), eM = mapOf(eps), bM = mapOf(bps);
+  const series = cols.map((k) => ({ year: yr(k), rev: rM[k], opm: oM[k], debt: dM[k], roe: roM[k], eps: eM[k], bps: bM[k] }))
+    .filter((x) => x.year >= 2000 && Number.isFinite(x.rev) && x.rev > 0)
+    .sort((a, b) => a.year - b.year);
+  return { values: out, raw, asOf, series, count: Object.keys(out).length };
 }
 
 async function fetchFundamentalsNaver(symbol, lastClose, exchange) {
@@ -1228,14 +1236,17 @@ function fundColumnsAt(date, close) {
   const asOf = m >= 4 ? y - 1 : y - 2;
   let cur = null, prev = null;
   for (const x of FUND_SERIES) { if (x.year <= asOf) { prev = cur; cur = x; } }
-  if (!cur) return fundColumns();
-  const revG = (cur.rev > 0 && prev && prev.rev > 0) ? clamp((cur.rev / prev.rev - 1) * 100, -95, 300) : S.fRevG;
-  const epsG = (cur.eps > 0 && prev && prev.eps > 0) ? clamp((cur.eps / prev.eps - 1) * 100, -95, 300) : S.fEpsG;
-  const opm = Number.isFinite(cur.opm) ? cur.opm : S.fMargin;
-  const debt = Number.isFinite(cur.debt) ? cur.debt : S.fDebt;
-  const roe = Number.isFinite(cur.roe) ? cur.roe : S.fRoe;
-  const per = (cur.eps > 0 && close) ? clamp(close / cur.eps, 1, 200) : S.fPer;
-  const pbr = (cur.bps > 0 && close) ? clamp(close / cur.bps, 0.1, 30) : S.fPbr;
+  // 아직 공시된 실적이 하나도 없는 시점: 현재 스냅샷으로 채우면 미래정보 누출이므로 중립값(0)을 쓴다.
+  //  (표준화 후 0 = 평균 → 모델이 그 구간의 재무 신호를 쓰지 않음)
+  if (!cur) return [0, 0, 0, 0];
+  // 이전 연도가 없어 성장률을 못 구하면 0(중립). 현재 값으로 대체하지 않는다.
+  const revG = (cur.rev > 0 && prev && prev.rev > 0) ? clamp((cur.rev / prev.rev - 1) * 100, -95, 300) : 0;
+  const epsG = (cur.eps > 0 && prev && prev.eps > 0) ? clamp((cur.eps / prev.eps - 1) * 100, -95, 300) : 0;
+  const opm = Number.isFinite(cur.opm) ? cur.opm : 0;
+  const debt = Number.isFinite(cur.debt) ? cur.debt : 100;
+  const roe = Number.isFinite(cur.roe) ? cur.roe : 0;
+  const per = (cur.eps > 0 && close) ? clamp(close / cur.eps, 1, 200) : 30;     // 30·3은 중립 기준점
+  const pbr = (cur.bps > 0 && close) ? clamp(close / cur.bps, 0.1, 30) : 3;
   return [
     g1((revG / 30 + epsG / 40) / 2),
     g1(opm / 25),
