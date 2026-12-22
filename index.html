@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.76";
+const BUILD = "2026-12-22.77";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -808,6 +808,12 @@ function parseFundamentals(json, lastClose) {
   if (last(ni) !== null && last(eq)) out.fRoe = (last(ni) / last(eq)) * 100;
   if (mc && last(div)) out.fDiv = clamp((Math.abs(last(div)) / mc) * 100, 0, 20);
 
+  const yearOf = (k) => { const d2 = String(k).replace(/[^0-9]/g, ""); return d2.length >= 4 ? +d2.slice(0, 4) : 0; };
+  const byKey = (ser) => { const o2 = {}; if (ser) ser.forEach((x) => { o2[x.k] = x.v; }); return o2; };
+  const rM = byKey(rev), oM = byKey(opm), dM = byKey(debt), roeM = byKey(roe), eM = byKey(eps), bM = byKey(bps);
+  out.series = cols.map((k) => ({ year: yearOf(k), rev: rM[k], opm: oM[k], debt: dM[k], roe: roeM[k], eps: eM[k], bps: bM[k] }))
+                   .filter((x) => x.year >= 2000 && Number.isFinite(x.rev) && x.rev > 0)
+                   .sort((a, b) => a.year - b.year);
   Object.keys(out).forEach((k) => { if (!Number.isFinite(out[k])) delete out[k]; });
   return {
     values: out,
@@ -1204,6 +1210,30 @@ function priceFeatures(bars) {
 
 const g1 = (v) => clamp(v, -1, 1);
 /* 모델 입력용 4개 요약 재무 피처 */
+let FUND_SERIES = [];   // [{year, rev, opm, debt, roe, eps, bps}] — 공시된 회계연도 실적만
+function fundColumnsAt(date, close) {
+  if (!FUND_SERIES.length) return fundColumns();
+  const y = (date instanceof Date) ? date.getFullYear() : 0;
+  const m = (date instanceof Date) ? date.getMonth() + 1 : 12;
+  // 회계연도 y의 사업보고서는 보통 다음 해 3월 말 공시 → 4월 이전이면 y-1까지만 반영
+  const asOf = m >= 4 ? y - 1 : y - 2;
+  let cur = null, prev = null;
+  for (const x of FUND_SERIES) { if (x.year <= asOf) { prev = cur; cur = x; } }
+  if (!cur) return fundColumns();
+  const revG = (cur.rev > 0 && prev && prev.rev > 0) ? clamp((cur.rev / prev.rev - 1) * 100, -95, 300) : S.fRevG;
+  const epsG = (cur.eps > 0 && prev && prev.eps > 0) ? clamp((cur.eps / prev.eps - 1) * 100, -95, 300) : S.fEpsG;
+  const opm = Number.isFinite(cur.opm) ? cur.opm : S.fMargin;
+  const debt = Number.isFinite(cur.debt) ? cur.debt : S.fDebt;
+  const roe = Number.isFinite(cur.roe) ? cur.roe : S.fRoe;
+  const per = (cur.eps > 0 && close) ? clamp(close / cur.eps, 1, 200) : S.fPer;
+  const pbr = (cur.bps > 0 && close) ? clamp(close / cur.bps, 0.1, 30) : S.fPbr;
+  return [
+    g1((revG / 30 + epsG / 40) / 2),
+    g1(opm / 25),
+    g1(((30 - per) / 30 + (3 - pbr) / 3) / 2),
+    g1((roe / 20 - debt / 150) / 2),
+  ];
+}
 function fundColumns() {
   return [
     g1((S.fRevG / 30 + S.fEpsG / 40) / 2),
@@ -1294,9 +1324,11 @@ function auxColumns(bars, aux, mktBars) {
 
 function buildMatrix(bars, auxCols) {
   const { rows, ret, rsi } = priceFeatures(bars);
-  const fc = fundColumns();
+  const fcCur = fundColumns();
   const zero = new Array(NF_AUX).fill(0);
-  const M = rows.map((r, i) => r.concat(fc, (auxCols && auxCols[i]) ? auxCols[i] : zero));
+  // 시점별 재무제표: 그 봉의 날짜에 이미 공시된 회계연도 값만 쓴다(미래정보 누출 차단)
+  const pit = FUND_SERIES.length >= 2;
+  const M = rows.map((r, i) => r.concat(pit ? fundColumnsAt(bars[i].date, bars[i].c) : fcCur, (auxCols && auxCols[i]) ? auxCols[i] : zero));
   return { M, ret, rsi, n: bars.length };
 }
 
@@ -3184,6 +3216,8 @@ async function loadFundamentals() {
   try {
     const f = await fetchFundamentalsKeyless(sym, lastClose, (chartState.data && chartState.data.meta && chartState.data.meta.exchange) || "");
     if (!f.count) throw new Error("재무 항목을 찾지 못했습니다");
+    FUND_SERIES = Array.isArray(f.series) && f.series.length >= 2 ? f.series.slice().sort((a, b) => a.year - b.year) : [];
+    if (FUND_SERIES.length) log(`재무 시계열 ${FUND_SERIES.length}개 연도 확보 (${FUND_SERIES[0].year}~${FUND_SERIES[FUND_SERIES.length - 1].year}) → 학습은 각 시점에 공시된 값만 사용`, "mut");
     const n = applyFundValues(f.values);
     log(f.stale
       ? `마지막 저장값 ${n}개 항목 사용 (기준 ${f.asOf}) · 최신값은 백그라운드에서 갱신 중`
