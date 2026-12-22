@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.70";
+const BUILD = "2026-12-22.71";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1433,11 +1433,11 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride) {
       const row = Ms[t - seqLen + 1 + k];
       for (let j = 0; j < nf; j++) X[p++] = row[j];
     }
-    // 재귀 예측(예측값을 다시 입력에 넣고 다음을 예측)에 맞춰 목표를 '앞으로 5일 평균 일수익률'로.
-    // 파이썬 3종목×3폴드 검증: 1일 MAPE 3.19%→1.62%, IC 0.113→0.222, 방향 0.537→0.611
-    let s5 = 0, n5 = 0;
-    for (let k = 1; k <= 5; k++) { const v = rets[t + k]; if (Number.isFinite(v)) { s5 += v; n5++; } }
-    Y[i] = (n5 ? s5 / n5 : 0) / retStd;
+    // 목표는 '다음 1일 로그수익률'. 5일 평균 목표도 실험했지만, 그때 파이썬 지표는
+    // 목표 자체(5일 평균)와 비교한 값이라 실제 1일 오차를 과소평가했다.
+    // 사이트 실측(하나마이크론): 5일 목표 MAPE 4.92%·방향 60.0%·17에폭 90초 vs
+    //   1일 목표 MAPE 4.15%·방향 48.6%·6에폭 16초 → 기본은 1일 목표 유지.
+    Y[i] = rets[t + 1] / retStd;
   }
   return { X, Y, count, nf, idx };
 }
