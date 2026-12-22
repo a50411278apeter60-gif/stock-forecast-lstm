@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-22.71";
+const BUILD = "2026-12-22.72";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1578,7 +1578,9 @@ function prepareTrain(Ms, rets, seqLen, tFrom, tTo, cfg) {
   const nf = seq.nf;
   // 재귀 예측에서는 모델이 자기 출력을 다시 입력으로 받는다 → 학습 때도 최근 3스텝을
   // 살짝 흔들어(스케줄 샘플링 근사) 그 상황에 강건하게 만든다. 시드 고정이라 결과는 재현된다.
-  const NOISE = 0.2;
+  // 실측(하나마이크론, 2026-12-22): 노이즈 0.2 → MAPE 5.06%(기준선 5.03%, 개선 -0.6%), 7에폭 37초
+  //   vs 노이즈 없음 → MAPE 4.15%, 6에폭 16초. 이 종목·구간에서는 효과가 없어 기본은 끈다.
+  const NOISE = 0;
   const rndSS = mulberry32(hashSeed(RUN_SEED + ":ss"));
   for (let i = 0; i < trainCount; i++) {
     for (let k = Math.max(0, seqLen - 3); k < seqLen; k++) {
