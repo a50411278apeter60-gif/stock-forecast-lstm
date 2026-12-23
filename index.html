@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-23.01";
+const BUILD = "2026-12-23.02";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2353,30 +2353,34 @@ async function chronosForecast(bars, h, log, progress) {
     lo.push(q.data[CH_Q10 * q.per + (s - 1)]);
     hi.push(q.data[CH_Q90 * q.per + (s - 1)]);
   }
-  let mape = NaN, dirAcc = NaN;
+  let mape = NaN, dirAcc = NaN, baseMape = NaN, valN = 0;
   try {
     const N = 20;
     if (bars.length > N + 80) {
       const past = bars.slice(0, bars.length - N);
       const q2 = await chronosRaw(past, 1024);
       const p0 = past[past.length - 1].c;
-      let sAbs = 0, hit = 0;
+      let sAbs = 0, hit = 0, bAbs = 0;
       for (let s = 1; s <= N; s++) {
         const act = bars[bars.length - N + s - 1].c;
         const pred = q2.data[CH_Q50 * q2.per + (s - 1)];
         sAbs += Math.abs(pred - act) / act;
+        bAbs += Math.abs(p0 - act) / act;          // 기준선: 마지막 종가를 그대로 유지
         const prevAct = s === 1 ? p0 : bars[bars.length - N + s - 2].c;
         const prevPred = s === 1 ? p0 : q2.data[CH_Q50 * q2.per + (s - 2)];
         if (Math.sign(act - prevAct) === Math.sign(pred - prevPred)) hit++;
       }
       mape = sAbs / N;
       dirAcc = hit / N;
+      baseMape = bAbs / N;
+      valN = N;
     }
   } catch (e) {}
   const secs = (performance.now() - t0) / 1000;
   const ctxLen = Math.min(bars.length, 1024);
   log(`Chronos-3 예측 완료 · ${h}영업일 · 문맥 ${ctxLen}봉 · ${secs.toFixed(1)}초`, "ok");
-  return { dates, path, lo, hi, mape: Number.isFinite(mape) ? mape : 0.05, dirAcc: Number.isFinite(dirAcc) ? dirAcc : 0.5, secs, ctxLen };
+  return { dates, path, lo, hi, mape: Number.isFinite(mape) ? mape : 0.05, dirAcc: Number.isFinite(dirAcc) ? dirAcc : 0.5,
+           baseMape: Number.isFinite(baseMape) ? baseMape : (Number.isFinite(mape) ? mape : 0.05), valN, secs, ctxLen };
 }
 
 function fundScoreFromWeights() {
@@ -3028,9 +3032,9 @@ async function runPrediction() {
           returns: ch.path.map((v, i) => Math.log(v / (i === 0 ? lastPx : ch.path[i - 1]))),
         });
         metrics = {
-          mape: ch.mape, mapeRaw: ch.mape, dirAcc: ch.dirAcc, calK: 1, secs: ch.secs,
-          epochsRun: 0, nParams: 25e6, trainCount: ch.ctxLen, stride: 1,
-          retStd: 0.02, volLast: 0.02, predictFn: null, closeWorker: null,
+          mape: ch.mape, mapeRaw: ch.mape, baselineMape: ch.baseMape, dirAcc: ch.dirAcc, calK: 1, secs: ch.secs,
+          epochsRun: 0, nParams: 0, trainCount: ch.ctxLen, valCount: ch.valN, valLoss: NaN, stride: 1,
+          retStd: 0.02, volLast: 0.02, predictFn: null, closeWorker: null, zeroShot: true,
         };
         cfg.calK = 1;
         chDone = true;
@@ -3092,8 +3096,13 @@ async function runPrediction() {
     cfg.calK = metrics.calK;
     log(`신호 보정 ×${metrics.calK.toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${(metrics.mapeRaw * 100).toFixed(2)}% → ${(metrics.mape * 100).toFixed(2)}%)`, "mut");
     Ms = null;                                               // 학습 후 행렬 해제 (GC)
+    if (metrics.zeroShot) {
+      log(`구조 Chronos-3 tiny (ONNX, 사전학습) · 학습 없음(제로샷)`, "mut");
+      log(`예측 완료 · ${metrics.secs.toFixed(1)}초 · 문맥 ${metrics.trainCount}봉 · 백테스트 ${metrics.valCount}일`, "ok");
+    } else {
     log(`구조 ${(ARCH_LIST.find(([k]) => k === cfg.arch) || ["", cfg.arch])[1]} · 파라미터 ${metrics.nParams.toLocaleString()}`, "mut");
     log(`학습 완료 · ${metrics.epochsRun}에폭 · ${metrics.secs.toFixed(1)}초 · 표본 ${metrics.trainCount}${metrics.stride > 1 ? "(스트라이드 " + metrics.stride + ")" : ""} · 파라미터 ${metrics.nParams.toLocaleString()}`, "ok");
+    }
     $("progBar").style.width = "94%";
 
     // 7) 예측 경로 (앙상블이면 평균)
@@ -3161,18 +3170,18 @@ async function runPrediction() {
       $("mScenD").textContent = "등락 반영 경로";
     }
     $("chartTitle").textContent = CURRENT_NAME ? `${CURRENT_NAME} · ${symbol}` : symbol;
-    $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()} · LSTM`;
+    $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()} · ${metrics.zeroShot ? "Chronos-3" : "LSTM"}`;
 
     const rows = [
-      ["학습 샘플", metrics.trainCount.toLocaleString()],
-      ["검증 샘플", metrics.valCount.toLocaleString()],
+      [metrics.zeroShot ? "문맥 길이 (봉)" : "학습 샘플", metrics.trainCount.toLocaleString()],
+      [metrics.zeroShot ? "백테스트 (일)" : "검증 샘플", metrics.valCount.toLocaleString()],
       ["검증 MAPE (1일)", (metrics.mape * 100).toFixed(2) + "%"],
       ["기준선 MAPE (직전값)", (metrics.baselineMape * 100).toFixed(2) + "%"],
       ["기준선 대비 개선", (metrics.baselineMape > 0 ? ((1 - metrics.mape / metrics.baselineMape) * 100).toFixed(1) : "0") + "%"],
       ["방향 적중률", (metrics.dirAcc * 100).toFixed(1) + "%"],
-      ["최종 손실 (val MSE)", metrics.valLoss.toFixed(6)],
-      ["에폭 / 시간", `${metrics.epochsRun} / ${metrics.secs.toFixed(1)}s`],
-      ["파라미터 수", metrics.nParams.toLocaleString()],
+      ["최종 손실 (val MSE)", Number.isFinite(metrics.valLoss) ? metrics.valLoss.toFixed(6) : "제로샷(학습 없음)"],
+      ["에폭 / 시간", metrics.zeroShot ? `학습 없음 / ${metrics.secs.toFixed(1)}s` : `${metrics.epochsRun} / ${metrics.secs.toFixed(1)}s`],
+      ["파라미터 수", metrics.zeroShot ? "사전학습 모델" : metrics.nParams.toLocaleString()],
     ];
     $("diagTable").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
     if (window.__lagMark) window.__lagMark("검증·표");
