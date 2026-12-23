@@ -245,7 +245,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
               <option value="tiny">tiny · 76MB (가장 빠름)</option>
               <option value="mini">mini · 141MB</option>
               <option value="small">small · 513MB</option>
-              <option value="base">base · 1.66GB (최대-2번째, 가장 정확)</option>
+              <option value="base">base · 1.66GB (데스크톱 전용 · 모바일은 실패할 수 있음)</option>
             </select>
             <div class="hint">크기가 클수록 정확하지만 첫 실행 다운로드가 오래 걸립니다. 실패하면 자동으로 한 단계씩 작은 모델로 대체합니다.</div>
           </div>
@@ -375,7 +375,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-23.04";
+const BUILD = "2026-12-23.05";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2278,7 +2278,7 @@ async function forecastPath(model, bars, sc, cfg, h, retStd, extra) {
 const CH_SIZES = ["tiny", "mini", "small", "base"];           // 작은 것 → 큰 것
 const CH_MB = { tiny: 76, mini: 141, small: 513, base: 1664 };
 const CH_URL = (sz) => `https://huggingface.co/OpenSTEF/chronos-3-onnx/resolve/main/chronos-3-${sz}/chronos-3-${sz}.onnx?download=true`;
-const CH_SIZE_DEFAULT = "base";                                 // 최대-2번째 크기(base)
+const CH_SIZE_DEFAULT = "small";                                // base(1.66GB)는 브라우저 메모리 한계로 실패 → small 기본
 function chSizePick() {
   let v = "base";
   try { v = localStorage.getItem("sf_chsize") || CH_SIZE_DEFAULT; } catch (e) {}
@@ -2324,7 +2324,13 @@ async function chronosSession(progress, size) {
     __chBufMap[sz] = buf;
   }
   progress(8, `Chronos-3 ${sz} 세션 준비 중…`);
-  __chSessMap[sz] = await ort.InferenceSession.create(__chBufMap[sz], { executionProviders: ["wasm"] });
+  try {
+    __chSessMap[sz] = await ort.InferenceSession.create(__chBufMap[sz], { executionProviders: ["wasm"] });
+  } catch (e) {
+    __chBufMap[sz] = null;                    // 실패한 모델 버퍼는 즉시 버린다(수백 MB~1.6GB 회수)
+    throw e;
+  }
+  __chBufMap[sz] = null;                      // 세션이 만들어졌으면 원본 바이트는 더 필요 없다
   __chSizeUsed = sz;
   return __chSessMap[sz];
 }
@@ -2370,7 +2376,7 @@ async function chronosForecast(bars, h, log, progress) {
   let sz = null, lastErr = null;
   for (const cand of order) {
     try { await chronosSession(progress, cand); sz = cand; break; }
-    catch (e) { lastErr = e; log(`Chronos-3 ${cand} 준비 실패(${e.message}) → 한 단계 작은 모델로 시도`, "warn"); }
+    catch (e) { lastErr = e; log(`Chronos-3 ${cand} 준비 실패(${(e && (e.message || e.name)) || "메모리 부족 가능성"}) → 한 단계 작은 모델로 시도`, "warn"); }
   }
   if (!sz) throw (lastErr || new Error("Chronos-3 세션 준비 실패"));
   log(`Chronos-3 ${sz} 사용 (${CH_MB[sz]}MB)`, "mut");
@@ -3130,7 +3136,7 @@ async function runPrediction() {
     log(`신호 보정 ×${metrics.calK.toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${(metrics.mapeRaw * 100).toFixed(2)}% → ${(metrics.mape * 100).toFixed(2)}%)`, "mut");
     Ms = null;                                               // 학습 후 행렬 해제 (GC)
     if (metrics.zeroShot) {
-      log(`구조 Chronos-3 tiny (ONNX, 사전학습) · 학습 없음(제로샷)`, "mut");
+      log(`구조 Chronos-3 ${__chSizeUsed || chSizePick()} (ONNX, 사전학습) · 학습 없음(제로샷)`, "mut");
       log(`예측 완료 · ${metrics.secs.toFixed(1)}초 · 문맥 ${metrics.trainCount}봉 · 백테스트 ${metrics.valCount}일`, "ok");
     } else {
     log(`구조 ${(ARCH_LIST.find(([k]) => k === cfg.arch) || ["", cfg.arch])[1]} · 파라미터 ${metrics.nParams.toLocaleString()}`, "mut");
