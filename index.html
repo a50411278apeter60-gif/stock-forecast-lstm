@@ -365,7 +365,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-23.02";
+const BUILD = "2026-12-23.03";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2799,7 +2799,9 @@ async function resolveAndLoad(q) {
   throw lastErr || new Error("종목을 찾을 수 없습니다: " + up);
 }
 
+let START_OK = false;   // '예측 실행' 버튼으로 시작했을 때만 true
 async function runPrediction() {
+  if (!START_OK) { log("학습은 <b>예측 실행</b> 버튼을 눌렀을 때만 시작합니다.", "warn"); return; }
   if (RUNNING) return;
   const q = $("q").value.trim();
   const targetStr = $("targetDate").value;
@@ -3343,7 +3345,7 @@ async function doSearch() {
       const b = document.createElement("button");
       b.className = "chip";
       b.textContent = `${r.symbol} · ${r.name.slice(0, 22)}`;
-      b.onclick = () => { $("q").value = r.symbol; $("symHint").textContent = `${r.name} · ${r.symbol} · ${r.exchange}`; runPrediction(); };
+      b.onclick = () => { $("q").value = r.symbol; $("symHint").textContent = `${r.name} · ${r.symbol} · ${r.exchange}`; log(`${r.name} 선택 · <b>예측 실행</b>을 누르면 학습합니다`, "mut"); };
       $("chips").appendChild(b);
     });
     if (res.length === 1) {
@@ -3458,13 +3460,13 @@ function init() {
   applyAutoUI();
   $("autoTune").addEventListener("change", () => {
     applyAutoUI();
-    if ($("autoTune").checked && CURRENT_SYMBOL) runPrediction();
+    log(`자동 조정 ${$("autoTune").checked ? "켜짐" : "꺼짐"} · 다음 예측 실행부터 적용`, "mut");
   });
 
   $("btnSearch").addEventListener("click", doSearch);
-  $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") runPrediction(); });
+  $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
   $("q").addEventListener("input", (e) => scheduleWarm(e.target.value));
-  $("btnRun").addEventListener("click", runPrediction);
+  $("btnRun").addEventListener("click", () => { START_OK = true; Promise.resolve(runPrediction()).finally(() => { START_OK = false; }); });
   $("btnFund").addEventListener("click", loadFundamentals);
   $("popupClose").addEventListener("click", hidePopup);
 
