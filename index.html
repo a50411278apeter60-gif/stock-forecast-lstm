@@ -375,7 +375,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-23.06";
+const BUILD = "2026-12-23.07";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -414,6 +414,13 @@ function log(msg, cls = "") {
   $("logTag").textContent = cls === "err" ? "error" : "running";
 }
 function clearLog() { logEl().innerHTML = ""; }
+window.addEventListener("error", (e) => {
+  try { log(`스크립트 오류: ${e.message} · ${String(e.filename || "").split("/").pop()}:${e.lineno}`, "warn"); } catch (x) {}
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e && e.reason;
+  try { log(`처리되지 않은 오류: ${(r && r.message) ? r.message : String(r)}`, "warn"); } catch (x) {}
+});
 
 /* ---------------- number formatting ---------------- */
 function fmtPrice(v) {
@@ -3581,6 +3588,20 @@ function init() {
   }
   renderAreaGrid();
   log("종목과 목표일을 입력하고 <b>예측 실행</b>을 누르세요. (자동 실행하지 않습니다)", "mut");
+  // 배포된 빌드와 다르면(옛 캐시) 한 번만 새로고침
+  fetch("version.txt?t=" + Date.now(), { cache: "no-store" })
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((v) => {
+      const latest = String(v || "").trim();
+      if (!latest || latest === BUILD) return;
+      if (sessionStorage.getItem("sf_reload_for") === latest) return;
+      sessionStorage.setItem("sf_reload_for", latest);
+      const u = new URL(location.href);
+      u.searchParams.set("v", latest);
+      log(`새 버전(${latest}) 발견 → 새로고침합니다`, "mut");
+      location.replace(u.toString());
+    })
+    .catch(() => {});
 
   // 데이터만 미리 받아 두기 (학습은 버튼을 눌러야 시작)
   const lastSym = (() => { try { return localStorage.getItem("sf_last_sym") || ""; } catch (e) { return ""; } })();
