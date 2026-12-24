@@ -375,7 +375,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-23.05";
+const BUILD = "2026-12-23.06";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -422,6 +422,7 @@ function fmtPrice(v) {
   if (v >= 10) return v.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
   return v.toLocaleString("ko-KR", { maximumFractionDigits: 3 });
 }
+function numStr(v) { return Number.isFinite(v) ? v.toLocaleString("ko-KR") : "—"; }
 function fmtPct(v, digits = 2) {
   if (!Number.isFinite(v)) return "—";
   const s = (v * 100).toFixed(digits);
@@ -3133,14 +3134,14 @@ async function runPrediction() {
       metrics.epochsRun = Math.round(modelStats.reduce((a, b) => a + b.epochsRun, 0) / modelStats.length);
     }
     cfg.calK = metrics.calK;
-    log(`신호 보정 ×${metrics.calK.toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${(metrics.mapeRaw * 100).toFixed(2)}% → ${(metrics.mape * 100).toFixed(2)}%)`, "mut");
+    log(`신호 보정 ×${(Number.isFinite(metrics.calK) ? metrics.calK : 1).toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${((Number.isFinite(metrics.mapeRaw) ? metrics.mapeRaw : 0) * 100).toFixed(2)}% → ${((Number.isFinite(metrics.mape) ? metrics.mape : 0) * 100).toFixed(2)}%)`, "mut");
     Ms = null;                                               // 학습 후 행렬 해제 (GC)
     if (metrics.zeroShot) {
       log(`구조 Chronos-3 ${__chSizeUsed || chSizePick()} (ONNX, 사전학습) · 학습 없음(제로샷)`, "mut");
-      log(`예측 완료 · ${metrics.secs.toFixed(1)}초 · 문맥 ${metrics.trainCount}봉 · 백테스트 ${metrics.valCount}일`, "ok");
+      log(`예측 완료 · ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}초 · 문맥 ${metrics.trainCount}봉 · 백테스트 ${metrics.valCount}일`, "ok");
     } else {
-    log(`구조 ${(ARCH_LIST.find(([k]) => k === cfg.arch) || ["", cfg.arch])[1]} · 파라미터 ${metrics.nParams.toLocaleString()}`, "mut");
-    log(`학습 완료 · ${metrics.epochsRun}에폭 · ${metrics.secs.toFixed(1)}초 · 표본 ${metrics.trainCount}${metrics.stride > 1 ? "(스트라이드 " + metrics.stride + ")" : ""} · 파라미터 ${metrics.nParams.toLocaleString()}`, "ok");
+    log(`구조 ${(ARCH_LIST.find(([k]) => k === cfg.arch) || ["", cfg.arch])[1]} · 파라미터 ${numStr(metrics.nParams)}`, "mut");
+    log(`학습 완료 · ${metrics.epochsRun}에폭 · ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}초 · 표본 ${metrics.trainCount}${metrics.stride > 1 ? "(스트라이드 " + metrics.stride + ")" : ""} · 파라미터 ${numStr(metrics.nParams)}`, "ok");
     }
     $("progBar").style.width = "94%";
 
@@ -3212,24 +3213,24 @@ async function runPrediction() {
     $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()} · ${metrics.zeroShot ? "Chronos-3" : "LSTM"}`;
 
     const rows = [
-      [metrics.zeroShot ? "문맥 길이 (봉)" : "학습 샘플", metrics.trainCount.toLocaleString()],
-      [metrics.zeroShot ? "백테스트 (일)" : "검증 샘플", metrics.valCount.toLocaleString()],
-      ["검증 MAPE (1일)", (metrics.mape * 100).toFixed(2) + "%"],
-      ["기준선 MAPE (직전값)", (metrics.baselineMape * 100).toFixed(2) + "%"],
+      [metrics.zeroShot ? "문맥 길이 (봉)" : "학습 샘플", numStr(metrics.trainCount)],
+      [metrics.zeroShot ? "백테스트 (일)" : "검증 샘플", numStr(metrics.valCount)],
+      ["검증 MAPE (1일)", ((Number.isFinite(metrics.mape) ? metrics.mape : 0) * 100).toFixed(2) + "%"],
+      ["기준선 MAPE (직전값)", ((Number.isFinite(metrics.baselineMape) ? metrics.baselineMape : 0) * 100).toFixed(2) + "%"],
       ["기준선 대비 개선", (metrics.baselineMape > 0 ? ((1 - metrics.mape / metrics.baselineMape) * 100).toFixed(1) : "0") + "%"],
-      ["방향 적중률", (metrics.dirAcc * 100).toFixed(1) + "%"],
+      ["방향 적중률", ((Number.isFinite(metrics.dirAcc) ? metrics.dirAcc : 0) * 100).toFixed(1) + "%"],
       ["최종 손실 (val MSE)", Number.isFinite(metrics.valLoss) ? metrics.valLoss.toFixed(6) : "제로샷(학습 없음)"],
-      ["에폭 / 시간", metrics.zeroShot ? `학습 없음 / ${metrics.secs.toFixed(1)}s` : `${metrics.epochsRun} / ${metrics.secs.toFixed(1)}s`],
-      ["파라미터 수", metrics.zeroShot ? "사전학습 모델" : metrics.nParams.toLocaleString()],
+      ["에폭 / 시간", metrics.zeroShot ? `학습 없음 / ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}s` : `${metrics.epochsRun} / ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}s`],
+      ["파라미터 수", metrics.zeroShot ? "사전학습 모델" : numStr(metrics.nParams)],
     ];
     $("diagTable").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
     if (window.__lagMark) window.__lagMark("검증·표");
 
-    const dirTxt = (metrics.dirAcc * 100).toFixed(1) + "%";
+    const dirTxt = ((Number.isFinite(metrics.dirAcc) ? metrics.dirAcc : 0) * 100).toFixed(1) + "%";
     if (metrics.dirAcc > 0.6) log(`⚠ 방향 적중률 ${dirTxt} — 검증 구간이 짧으면 우연히 높게 나올 수 있습니다.`, "warn");
     try { if (window.__lagStop) { window.__lagStop(); window.__lagStop = null; } } catch (e) {}
     log(`예측 완료 · ${fmtPrice(lastPrice)} → <b>${fmtPrice(predPrice)}</b> (${fmtPct(chg)})`, "ok");
-    log(`검증 MAPE ${(metrics.mape * 100).toFixed(2)}% · 방향 ${dirTxt}`, "mut");
+    log(`검증 MAPE ${((Number.isFinite(metrics.mape) ? metrics.mape : 0) * 100).toFixed(2)}% · 방향 ${dirTxt}`, "mut");
     // 보조 시세는 PREP 캐시에 원본 그대로 남기고, 이번 실행의 지역 참조만 비운다.
     //  (예전에는 PREP에 넣은 "같은 객체"의 배열을 null로 지워서, 두 번째 실행부터
     //   보조 피처가 0으로 바뀌어 학습 결과가 달라졌다 → 재현성 위반)
@@ -3250,7 +3251,7 @@ async function runPrediction() {
     setTimeout(() => { memTag("정리 후"); updateRamPill(); }, 2500);   // 큰 버퍼를 만들어 GC를 유도하면 오히려 힙이 커져서 쓰지 않는다
     $("logTag").textContent = "done";
     $("progBar").style.width = "100%";
-    $("runHint").textContent = `완료 · ${metrics.secs.toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
+    $("runHint").textContent = `완료 · ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}초 · ${metrics.epochsRun}에폭 학습`;
   } catch (err) {
     console.error(err);
     log("오류: " + (err && err.message ? err.message : String(err)), "err");
