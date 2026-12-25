@@ -183,14 +183,14 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
     <div class="brand">
       <div class="logo">K</div>
       <div>
-        <h1>Stock Forecaster · TF.js LSTM</h1>
+        <h1>주가 예측</h1>
         <div class="sub">종목 + 목표일 입력 → 1주일 뒤 예측 그래프</div>
       </div>
     </div>
     <div class="hstats">
       <span class="pill" id="pillBackend">backend <b>—</b></span>
       <span class="pill" id="pillData">data <b>—</b></span>
-      <span class="pill" id="pillAuto">자동 조정 <b>OFF</b></span>
+      <span class="pill" id="pillAuto" style="display:none">자동 조정 <b>OFF</b></span>
       <span class="pill" id="pillRam">RAM <b>—</b></span>
       <a class="pill" href="https://github.com/a50411278apeter60-gif/stock-forecast-lstm" target="_blank" rel="noopener">GitHub 저장소</a>
     </div>
@@ -376,7 +376,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.06";
+const BUILD = "2026-12-25.07";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -3506,9 +3506,9 @@ async function loadFundamentals() {
 
 function init() {
   loadSettings();
-  renderSliders("trainingSliders", TRAIN_SLIDERS);
-  renderSliders("predictSliders", PRED_SLIDERS);
-  renderSliders("fundSliders", FUND_SLIDERS);
+  // renderSliders("trainingSliders", TRAIN_SLIDERS);  // 모델 고정: 하이퍼파라미터 UI 제거
+  // renderSliders("predictSliders", PRED_SLIDERS);
+  // renderSliders("fundSliders", FUND_SLIDERS);
   renderFundInputs();
 
   const d = new Date(); d.setDate(d.getDate() + 30);
