@@ -253,18 +253,6 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
           <div class="hint" id="archHint" style="margin-top:6px">LSTM+Dense 결합은 시계열 요약(LSTM)과 원시 창(Dense)을 함께 학습합니다. 자동 조정 모드와 무관하게 적용됩니다.</div>
         </div>
         <div id="trainingSliders"></div>
-        <div class="group" style="margin-top:8px;display:none">
-          <div class="gname">최적화기 (optimizer)</div>
-          <select id="optSel" class="sel">
-            <option value="adam" selected>Adam (검증 1위)</option>
-            <option value="rmsprop">RMSprop</option>
-            <option value="adamax">Adamax</option>
-            <option value="momentum">SGD + 모멘텀</option>
-            <option value="adagrad">Adagrad</option>
-            <option value="sgd">SGD</option>
-          </select>
-          <div class="hint" id="optHint" style="margin-top:6px">파이썬으로 3종목 · 6종 옵티마이저 × 학습률을 전수 비교해 가장 좋은 조합을 기본값으로 씁니다.</div>
-        </div>
       </div>
 
       <div class="card" style="display:none">
@@ -376,7 +364,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.11";
+const BUILD = "2026-12-25.12";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
