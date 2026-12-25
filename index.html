@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://r.jina.ai" crossorigin>
 <link rel="preconnect" href="https://api.codetabs.com" crossorigin>
 <link rel="dns-prefetch" href="https://query1.finance.yahoo.com">
-<title>Keras-Style Stock Forecaster · TF.js LSTM</title>
+<title>주가 예측 · 1주일 뒤 그래프</title>
 <meta name="description" content="TensorFlow.js(Keras 계열 LSTM) 기반 주가 예측 대시보드. 종목과 목표일을 입력하면 학습된 모델이 예측 그래프를 그립니다." />
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <style>
@@ -221,7 +221,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
               <input id="baseDate" type="text" readonly value="—" style="color:#8b98b3" />
             </div>
           </div>
-          <div class="togglerow">
+          <div class="togglerow" style="display:none">
             <div>
               <div class="tt">자동 조정 모드</div>
               <div class="ts">켜면 회사 데이터에 맞춰 하이퍼파라미터를 AI가 자동 설정</div>
@@ -231,6 +231,15 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
               <span class="track"></span><span class="knob"></span>
             </label>
           </div>
+          <div class="group" style="margin-top:8px">
+            <div class="gname">모델 크기</div>
+            <select id="chSize" class="sel">
+              <option value="tiny">tiny · 76MB</option>
+              <option value="mini">mini · 141MB</option>
+              <option value="small">small · 513MB</option>
+              <option value="base">base · 1.66GB</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -239,15 +248,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
         <div class="group" style="margin-top:0">
           <div class="gname">모델 구조 (여러 구조 결합)</div>
           <select id="archSel" class="sel" style="display:none"></select>
-          <div id="chSizeWrap" style="margin-top:8px">
-            <div class="gname">모델 크기</div>
-            <select id="chSize" class="sel">
-              <option value="tiny">tiny · 76MB (가장 빠름)</option>
-              <option value="mini">mini · 141MB</option>
-              <option value="small">small · 513MB</option>
-              <option value="base">base · 1.66GB (데스크톱 전용 · 모바일은 실패할 수 있음)</option>
-            </select>
-            <div class="hint">크기가 클수록 정확하지만 첫 실행 다운로드가 오래 걸립니다. 실패하면 자동으로 한 단계씩 작은 모델로 대체합니다.</div>
+          
           </div>
           <div class="hint" id="archHint" style="margin-top:6px">LSTM+Dense 결합은 시계열 요약(LSTM)과 원시 창(Dense)을 함께 학습합니다. 자동 조정 모드와 무관하게 적용됩니다.</div>
         </div>
@@ -308,7 +309,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
 
       <button class="btn primary wide" id="btnRun">예측 실행</button>
       <div class="bar"><i id="progBar"></i></div>
-      <div class="hint" id="runHint">종목과 목표일을 넣고 실행하세요. 브라우저에서 실제로 학습합니다(수십 초).</div>
+      <div class="hint" id="runHint">종목과 목표일을 넣고 예측 실행을 누르세요.</div>
     </div>
 
     <!-- ================= RIGHT: RESULTS ================= -->
@@ -375,7 +376,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.05";
+const BUILD = "2026-12-25.06";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -3541,16 +3542,13 @@ function init() {
     });
   }
   // Chronos-3 모델 크기 선택
-  const chs = $("chSize"), chw = $("chSizeWrap");
-  if (chs && chw) {
+  const chs = $("chSize");
+  if (chs) {
     chs.value = chSizePick();
-    const syncCh = () => { chw.style.display = (archOf() === "chronos3") ? "" : "none"; };
-    syncCh();
     chs.addEventListener("change", () => {
       try { localStorage.setItem("sf_chsize", chs.value); } catch (e) {}
       log(`모델 크기: ${chs.value} (${CH_MB[chs.value]}MB) · 다음 예측부터 적용`, "mut");
     });
-    if (asel) asel.addEventListener("change", syncCh);
   }
 
   // GPU 텍스처 캐시: 0(즉시 삭제)은 매 스텝 재업로드로 학습이 크게 느려진다.
