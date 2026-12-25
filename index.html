@@ -376,7 +376,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.08";
+const BUILD = "2026-12-25.09";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2938,7 +2938,7 @@ async function runPrediction() {
     if (h > 120) log(`장기 예측: 앞 120영업일은 모델이 직접 굴리고, 그 뒤는 학습된 추세·재무 신호로 이어 붙입니다 (오차 범위가 넓어집니다).`, "warn");
 
     // 3) 시장 지수 + 재무제표 + 12개 영역 보조 데이터 (모두 키 불필요, 병렬 수집)
-    const wantFund = true;   // 회사 정보는 자동 조정 여부와 상관없이 항상 불러옴
+    const wantFund = false;  // 예측은 종가 흐름만 사용 → 재무 수집 생략(속도)
     // 재무제표는 학습 데이터가 아니라 예측 경로 계산에만 쓰이므로 백그라운드로 돌린다.
     // → 느린 재무 API가 학습 시작을 막지 않고, 도착하는 대로 반영한다.
     let fundBg = false;
@@ -2962,11 +2962,9 @@ async function runPrediction() {
     stage("② 시장·보조 지표 수집 중");
     log("시장 지수 · 거시/글로벌 데이터 수집… (재무제표는 백그라운드)", "mut");
     const tData = Date.now();
+    // 예측에 쓰지 않는 데이터(시장 프록시·재무·보조지표)는 받지 않는다 → 시작이 즉시
     const [mktRes, fundRes, auxRes] = await Promise.allSettled([
-      usePrep && PREP.mkt ? Promise.resolve(PREP.mkt)
-        : S.mktW > 0.01 ? withTimeout(fetchMarketProxy(symbol), 7000, null) : Promise.resolve(null),
-      withTimeout(fundP, 4500, null),   // 4.5초까지만 기다리고 학습 시작
-      usePrep && PREP.aux ? Promise.resolve(PREP.aux) : withTimeout(fetchAuxSeries(symbol, CURRENT_SECTOR), 8000, null),
+      Promise.resolve(null), Promise.resolve(null), Promise.resolve(null),
     ]);
     const mkt = mktRes.status === "fulfilled" ? mktRes.value : null;
     log(`데이터 수집 ${((Date.now() - tData) / 1000).toFixed(1)}초`, "mut");
@@ -3542,6 +3540,15 @@ function init() {
     });
   }
   // Chronos-3 모델 크기 선택
+  // 모델 미리 받기: 화면 준비 후 조용히 내려받아 두면 '예측 실행'이 즉시 시작된다
+  setTimeout(() => {
+    try {
+      const want = chSizePick();
+      chronosSession(() => {}, want).then(() => {
+        log("예측 엔진 준비 완료 · 바로 실행할 수 있습니다", "ok");
+      }).catch(() => {});
+    } catch (e) {}
+  }, 1200);
   const chs = $("chSize");
   if (chs) {
     chs.value = chSizePick();
