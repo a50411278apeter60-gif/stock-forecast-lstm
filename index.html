@@ -184,7 +184,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
       <div class="logo">K</div>
       <div>
         <h1>Stock Forecaster · TF.js LSTM</h1>
-        <div class="sub">Keras 계열 LSTM을 브라우저에서 직접 학습 · 종목 + 목표일 입력 → 예측 그래프</div>
+        <div class="sub">종목 + 목표일 입력 → 1주일 뒤 예측 그래프</div>
       </div>
     </div>
     <div class="hstats">
@@ -234,13 +234,13 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" style="display:none">
         <h2>2 · 학습 설정 <span class="tag" id="tagTrain">수동</span></h2>
         <div class="group" style="margin-top:0">
           <div class="gname">모델 구조 (여러 구조 결합)</div>
-          <select id="archSel" class="sel"></select>
-          <div id="chSizeWrap" style="margin-top:8px;display:none">
-            <div class="gname">Chronos-3 모델 크기</div>
+          <select id="archSel" class="sel" style="display:none"></select>
+          <div id="chSizeWrap" style="margin-top:8px">
+            <div class="gname">모델 크기</div>
             <select id="chSize" class="sel">
               <option value="tiny">tiny · 76MB (가장 빠름)</option>
               <option value="mini">mini · 141MB</option>
@@ -266,12 +266,12 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" style="display:none">
         <h2>3 · 예측 성향 · 리스크 <span class="tag" id="tagPred">수동</span></h2>
         <div id="predictSliders"></div>
       </div>
 
-      <div class="card">
+      <div class="card" style="display:none">
         <h2>4 · 회사 정보 · 재무제표 <span class="tag" id="tagFund">수동 입력</span></h2>
         <div class="dual" id="fundInputs"></div>
         <div class="group">
@@ -285,7 +285,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" style="display:none">
         <h2>5 · 12개 영역 데이터 <span class="tag" id="tagAreas">대기</span></h2>
         <div class="areas" id="areaGrid"></div>
         <div class="group" style="margin-top:12px">
@@ -364,7 +364,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
   </div>
 
   <div class="foot">
-    <span>TensorFlow.js · LSTM(Keras 계열) · 브라우저 내 학습 · 데이터: 네이버 금융 · Yahoo Finance(프록시 경유)</span>
+    <span>데이터: 네이버 금융 · Yahoo Finance</span>
     <span id="footBuild">single-file build</span>
   </div>
 </div>
@@ -375,7 +375,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-23.08";
+const BUILD = "2026-12-25.04";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -1537,8 +1537,8 @@ function makeSequences(Ms, rets, seqLen, tFrom, tTo, retStd, stride, priceTarget
 
 /* ---------------- 모델 구조 (여러 구조를 결합해 성능 비교 후 기본값 결정) ---------------- */
 const ARCH_LIST = [
-  ["chronos3", "Chronos-3 (ONNX, 제로샷)"],
-  ["nb", "노트북 02 · Conv1D+LSTM(가격)"],
+  ["chronos3", "기본"],
+  ["nb", "보조"],
   ["main39", "노트북 구조 (LSTM 30 → LSTM 64 → Dense · RMSprop) ★기본"],
   ["ensemble3", "3종 앙상블 (LSTM+Dense · CNN+LSTM · SimpleRNN)"],
   ["hybrid", "LSTM + Dense 결합"],
@@ -2330,10 +2330,10 @@ async function chronosSession(progress, size) {
     try {
       const c = await caches.open(cacheName);
       const hit = await c.match(url);
-      if (hit) { buf = await hit.arrayBuffer(); progress(6, `캐시된 Chronos-3 ${sz} 사용`); }
+      if (hit) { buf = await hit.arrayBuffer(); progress(6, `저장된 모델 사용 (${sz})`); }
     } catch (e) {}
     if (!buf) {
-      progress(3, `Chronos-3 ${sz} 내려받는 중 (${CH_MB[sz]}MB, 첫 실행만)…`);
+      progress(3, `모델 내려받는 중 (${CH_MB[sz]}MB, 첫 실행만)…`);
       const r = await fetch(url);
       if (!r.ok) throw new Error(`모델 다운로드 실패 ${r.status} (${sz})`);
       buf = await r.arrayBuffer();
@@ -2341,7 +2341,7 @@ async function chronosSession(progress, size) {
     }
     __chBufMap[sz] = buf;
   }
-  progress(8, `Chronos-3 ${sz} 세션 준비 중…`);
+  progress(8, "예측 엔진 준비 중…");
   try {
     __chSessMap[sz] = await ort.InferenceSession.create(__chBufMap[sz], { executionProviders: ["wasm"] });
   } catch (e) {
@@ -2387,19 +2387,19 @@ function chronosDates(lastDate, h) {
 
 async function chronosForecast(bars, h, log, progress) {
   const t0 = performance.now();
-  progress(3, "Chronos-3 준비 중…");
+  progress(3, "예측 엔진 준비 중…");
   // 선택한 크기부터 시작해 실패하면 한 단계씩 작은 모델로 내려간다
   const want = chSizePick();
   const order = CH_SIZES.slice(0, CH_SIZES.indexOf(want) + 1).reverse();
   let sz = null, lastErr = null;
   for (const cand of order) {
     try { await chronosSession(progress, cand); sz = cand; break; }
-    catch (e) { lastErr = e; log(`Chronos-3 ${cand} 준비 실패(${(e && (e.message || e.name)) || "메모리 부족 가능성"}) → 한 단계 작은 모델로 시도`, "warn"); }
+    catch (e) { lastErr = e; log(`${cand} 준비 실패 → 한 단계 작은 크기로 시도`, "warn"); }
   }
-  if (!sz) throw (lastErr || new Error("Chronos-3 세션 준비 실패"));
-  log(`Chronos-3 ${sz} 사용 (${CH_MB[sz]}MB)`, "mut");
-  progress(20, `Chronos-3 ${sz} 추론 중…`);
-  const q = await chronosRaw(bars, 1024, sz);
+  if (!sz) throw (lastErr || new Error("예측 엔진 준비 실패"));
+  log(`모델 ${sz} 사용 (${CH_MB[sz]}MB)`, "mut");
+  progress(20, "예측 계산 중…");
+  const q = await chronosRaw(bars, 2560, sz);
   const lastBar = bars[bars.length - 1];
   const dates = chronosDates(lastBar.date, h);
   const path = [], lo = [], hi = [];
@@ -2413,7 +2413,7 @@ async function chronosForecast(bars, h, log, progress) {
     const N = 20;
     if (bars.length > N + 80) {
       const past = bars.slice(0, bars.length - N);
-      const q2 = await chronosRaw(past, 1024, sz);
+      const q2 = await chronosRaw(past, 2560, sz);
       const p0 = past[past.length - 1].c;
       let sAbs = 0, hit = 0, bAbs = 0;
       for (let s = 1; s <= N; s++) {
@@ -2432,8 +2432,8 @@ async function chronosForecast(bars, h, log, progress) {
     }
   } catch (e) {}
   const secs = (performance.now() - t0) / 1000;
-  const ctxLen = Math.min(bars.length, 1024);
-  log(`Chronos-3 ${sz} 예측 완료 · ${h}영업일 · 문맥 ${ctxLen}봉 · ${secs.toFixed(1)}초`, "ok");
+  const ctxLen = Math.min(bars.length, 2560);
+  log(`예측 완료 · ${h}영업일 · 문맥 ${ctxLen}봉 · ${secs.toFixed(1)}초`, "ok");
   return { dates, path, lo, hi, mape: Number.isFinite(mape) ? mape : 0.05, dirAcc: Number.isFinite(dirAcc) ? dirAcc : 0.5,
            baseMape: Number.isFinite(baseMape) ? baseMape : (Number.isFinite(mape) ? mape : 0.05), valN, secs, ctxLen };
 }
@@ -2840,7 +2840,7 @@ async function resolveAndLoad(q) {
   let lastErr = null;
   for (const s of candidates) {
     try {
-      const bars = await fetchHistory(s, Math.max(2, S.years));
+      const bars = await fetchHistory(s, 10);
       const meta = bars.meta || {};
       // 표시 이름은 항상 실제로 받아온 심볼 기준으로 결정
       CURRENT_NAME = label || meta.name || koreanNameOfCode(s) || "";
@@ -3077,7 +3077,7 @@ async function runPrediction() {
     // ── Chronos-3 (ONNX) 경로: 학습 없이 제로샷 예측 ──
     let chDone = false;
     if (cfg.arch === "chronos3") {
-      stage("③ Chronos-3 예측 중");
+      stage("③ 예측 중");
       try {
         const ch = await chronosForecast(bars, h, log, (p, msg) => {
           $("progBar").style.width = clamp(p, 2, 92) + "%";
@@ -3097,7 +3097,7 @@ async function runPrediction() {
         chDone = true;
         stageStop();
       } catch (e) {
-        log(`Chronos-3 사용 실패(${e.message}) → 기존 모델로 대체합니다`, "warn");
+        log(`예측 엔진 실패(${e.message}) → 보조 방식으로 대체합니다`, "warn");
         cfg.arch = "nb";
       }
     }
@@ -3154,7 +3154,7 @@ async function runPrediction() {
     log(`신호 보정 ×${(Number.isFinite(metrics.calK) ? metrics.calK : 1).toFixed(2)} ← 1일 신호가 약해 잡음을 줄임 (검증 MAPE ${((Number.isFinite(metrics.mapeRaw) ? metrics.mapeRaw : 0) * 100).toFixed(2)}% → ${((Number.isFinite(metrics.mape) ? metrics.mape : 0) * 100).toFixed(2)}%)`, "mut");
     Ms = null;                                               // 학습 후 행렬 해제 (GC)
     if (metrics.zeroShot) {
-      log(`구조 Chronos-3 ${__chSizeUsed || chSizePick()} (ONNX, 사전학습) · 학습 없음(제로샷)`, "mut");
+      log(`모델 ${__chSizeUsed || chSizePick()} · 학습 없이 바로 예측`, "mut");
       log(`예측 완료 · ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}초 · 문맥 ${metrics.trainCount}봉 · 백테스트 ${metrics.valCount}일`, "ok");
     } else {
     log(`구조 ${(ARCH_LIST.find(([k]) => k === cfg.arch) || ["", cfg.arch])[1]} · 파라미터 ${numStr(metrics.nParams)}`, "mut");
@@ -3227,7 +3227,7 @@ async function runPrediction() {
       $("mScenD").textContent = "등락 반영 경로";
     }
     $("chartTitle").textContent = CURRENT_NAME ? `${CURRENT_NAME} · ${symbol}` : symbol;
-    $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()} · ${metrics.zeroShot ? "Chronos-3" : "LSTM"}`;
+    $("chartMeta").textContent = `${bars[0].date.getFullYear()}~${lastBar.date.getFullYear()}`;
 
     const rows = [
       [metrics.zeroShot ? "문맥 길이 (봉)" : "학습 샘플", numStr(metrics.trainCount)],
@@ -3238,7 +3238,7 @@ async function runPrediction() {
       ["방향 적중률", ((Number.isFinite(metrics.dirAcc) ? metrics.dirAcc : 0) * 100).toFixed(1) + "%"],
       ["최종 손실 (val MSE)", Number.isFinite(metrics.valLoss) ? metrics.valLoss.toFixed(6) : "제로샷(학습 없음)"],
       ["에폭 / 시간", metrics.zeroShot ? `학습 없음 / ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}s` : `${metrics.epochsRun} / ${(Number.isFinite(metrics.secs) ? metrics.secs : 0).toFixed(1)}s`],
-      ["파라미터 수", metrics.zeroShot ? "사전학습 모델" : numStr(metrics.nParams)],
+      ["파라미터 수", metrics.zeroShot ? "—" : numStr(metrics.nParams)],
     ];
     $("diagTable").innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
     if (window.__lagMark) window.__lagMark("검증·표");
@@ -3544,7 +3544,7 @@ function init() {
     syncCh();
     chs.addEventListener("change", () => {
       try { localStorage.setItem("sf_chsize", chs.value); } catch (e) {}
-      log(`Chronos-3 모델 크기: ${chs.value} (${CH_MB[chs.value]}MB) · 다음 예측부터 적용`, "mut");
+      log(`모델 크기: ${chs.value} (${CH_MB[chs.value]}MB) · 다음 예측부터 적용`, "mut");
     });
     if (asel) asel.addEventListener("change", syncCh);
   }
