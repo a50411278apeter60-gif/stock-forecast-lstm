@@ -375,7 +375,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.04";
+const BUILD = "2026-12-25.05";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -620,25 +620,29 @@ function withTimeout(promise, ms, fallback = null) {
   return Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]);
 }
 async function fetchJSONviaProxy(target) {
-  const order = proxyOrder();
-  const racers = order.filter((p) => p.name !== "direct").slice(0, 3);
-  const ctl = new AbortController();
-  try {
-    const out = await Promise.any(racers.map((p) => tryProxy(p, target, ctl.signal)));
-    ctl.abort();
-    rememberProxy(out.via);
-    return out;
-  } catch (e) { ctl.abort(); }
+  // 프록시 3개에 동시에 던져 가장 먼저 성공한 응답을 쓴다
+  const RACE = 3;
+  const order = PROXIES.slice(proxyCursor).concat(PROXIES.slice(0, proxyCursor));
   let lastErr = null;
-  for (const p of order) {
-    if (racers.includes(p)) continue;
+  for (let i = 0; i < order.length; i += RACE) {
+    const g = order.slice(i, i + RACE);
     try {
-      const out = await tryProxy(p, target, null);
-      rememberProxy(out.via);
-      return out;
-    } catch (e) { lastErr = e; }
+      return await Promise.any(g.map(async (p) => {
+        const ctrl = new AbortController();
+        const to = setTimeout(() => ctrl.abort(), 9000);
+        try {
+          const res = await fetch(p.build(target), { signal: ctrl.signal, cache: "no-store" });
+          if (!res.ok) throw new Error(p.name + " " + res.status);
+          const txt = await res.text();
+          const body = p.unwrap ? p.unwrap(txt) : txt;
+          const json = JSON.parse(body);
+          proxyCursor = (PROXIES.findIndex((x) => x.name === p.name) + 1) % PROXIES.length;
+          return { json, via: p.name };
+        } finally { clearTimeout(to); }
+      }));
+    } catch (e) { lastErr = (e && e.errors && e.errors[0]) || e; }
   }
-  throw new Error("데이터 요청 실패 (" + (lastErr ? lastErr.message : "unknown") + ")");
+  throw new Error((lastErr && lastErr.message) || "프록시 실패");
 }
 
 const YAHOO = "https://query1.finance.yahoo.com";
