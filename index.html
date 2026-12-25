@@ -364,7 +364,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.13";
+const BUILD = "2026-12-25.14";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -3006,13 +3006,15 @@ async function runPrediction() {
       Object.keys(settings).forEach((k) => { if (k in S) S[k] = settings[k]; });
       syncSlidersToUI(); saveSettings();
       log("<b>자동 조정 완료</b>", "ok");
-      reasons.forEach((r) => log("· " + r));
+      // 크로노스 경로는 학습을 하지 않으므로 LSTM 학습 파라미터 안내는 표시하지 않는다
+      const onlyChronos = archOf() === "chronos3";
+      reasons.filter((r) => !onlyChronos || !/LSTM|레이어|드롭아웃|학습률|에폭|배치|시퀀스/.test(r)).forEach((r) => log("· " + r));
       log(`· 연변동성 ${(stats.annVol * 100).toFixed(1)}% · RSI ${stats.rsi.toFixed(1)} · 지수상관 ${stats.mktCorr.toFixed(2)}`, "mut");
     }
 
     const cfg = cfgFromSettings();
     if (auto && cfg.opt === "adam" && $("optSel") && $("optSel").dataset.touched !== "1") cfg.opt = "adam";
-    if (tf.getBackend() !== "webgl") {
+    if (tf.getBackend() !== "webgl" && archOf() !== "chronos3") {
       const capped = Math.min(cfg.epochs, cfg.arch === "main39" ? 24 : 18);
       if (capped < cfg.epochs) {
         log(`GPU(WebGL) 백엔드가 없어 에폭을 ${cfg.epochs}→${capped}로 줄입니다 (CPU 학습은 느립니다).`, "warn");
