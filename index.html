@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://api.codetabs.com" crossorigin>
 <link rel="dns-prefetch" href="https://query1.finance.yahoo.com">
 <title>주가 예측 · 1주일 뒤 그래프</title>
-<meta name="description" content="TensorFlow.js(Keras 계열 LSTM) 기반 주가 예측 대시보드. 종목과 목표일을 입력하면 학습된 모델이 예측 그래프를 그립니다." />
+<meta name="description" content="Chronos 계열 ONNX 시계열 모델 기반 주가 예측 대시보드. 종목과 목표일을 입력하면 예측 그래프를 그립니다." />
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <style>
 :root{
@@ -250,7 +250,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
           <select id="archSel" class="sel" style="display:none"></select>
           
           </div>
-          <div class="hint" id="archHint" style="margin-top:6px">LSTM+Dense 결합은 시계열 요약(LSTM)과 원시 창(Dense)을 함께 학습합니다. 자동 조정 모드와 무관하게 적용됩니다.</div>
+          <div class="hint" id="archHint" style="margin-top:6px"></div>
         </div>
         <div id="trainingSliders"></div>
       </div>
@@ -360,11 +360,11 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
 <script>
 /* =====================================================================
    Stock Forecaster — single file
-   · LSTM (Keras-style) trained in the browser with TensorFlow.js
+   · Chronos 계열 ONNX 추론 (브라우저에서 실행)
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.12";
+const BUILD = "2026-12-25.13";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -2344,7 +2344,8 @@ async function chronosSession(progress, size) {
 async function chronosRaw(bars, ctxCap, size) {
   const sess = await chronosSession(() => {}, size);
   const closes = bars.map((b) => b.c);
-  const L = Math.min(closes.length, ctxCap);
+  // 이 엔진은 문맥 길이가 패치 크기(16)의 배수여야 한다. 아니면 추론이 조용히 실패한다.
+  const L = Math.max(16, Math.floor(Math.min(closes.length, ctxCap) / 16) * 16);
   const ctx = new Float32Array(L);
   for (let i = 0; i < L; i++) ctx[i] = closes[closes.length - L + i];
   const mk = (t, a, d) => new ort.Tensor(t, a, d);
@@ -3062,6 +3063,7 @@ async function runPrediction() {
     const modelStats = [];
     // ── Chronos-3 (ONNX) 경로: 학습 없이 제로샷 예측 ──
     let chDone = false;
+    cfg.arch = "chronos3";   // Chronos(ONNX) 단일 경로 — LSTM 학습 경로는 쓰지 않는다
     if (cfg.arch === "chronos3") {
       stage("③ 예측 중");
       try {
@@ -3083,8 +3085,10 @@ async function runPrediction() {
         chDone = true;
         stageStop();
       } catch (e) {
-        log(`예측 엔진 실패(${e.message}) → 보조 방식으로 대체합니다`, "warn");
-        cfg.arch = "nb";
+        const em = (e && (e.message || e.reason || String(e))) || "알 수 없는 오류";
+        try { stageStop(); } catch (e2) {}
+        log(`예측 엔진 실패 · ${em}`, "err");
+        throw new Error(`예측 엔진 실패 · ${em}`);
       }
     }
     if (!chDone) {
