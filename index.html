@@ -364,7 +364,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-26.17";
+const BUILD = "2026-12-26.18";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -3553,11 +3553,14 @@ function init() {
   }));
   whenTf().then((T) => {
     if (!T) { $("pillBackend").innerHTML = "backend <b>—</b>"; return; }
-    try { T.env().set("WEBGL_DELETE_TEXTURE_THRESHOLD", 32 * 1024 * 1024); } catch (e) {}
-    try { T.env().set("WEBGL_FLUSH_THRESHOLD", -1); } catch (e) {}
-    $("pillBackend").innerHTML = `backend <b>${T.getBackend()}</b>`;
-    log(`TensorFlow.js ${T.version.tfjs} · backend ${T.getBackend()} · 메모리 절약 모드`, "ok");
-    updateRamPill();
+    return T.ready().then(() => {           // 준비된 뒤에 백엔드 이름을 읽는다(그 전엔 undefined)
+      try { T.env().set("WEBGL_DELETE_TEXTURE_THRESHOLD", 32 * 1024 * 1024); } catch (e) {}
+      try { T.env().set("WEBGL_FLUSH_THRESHOLD", -1); } catch (e) {}
+      const be = T.getBackend() || "cpu";
+      $("pillBackend").innerHTML = `backend <b>${be}</b>`;
+      log(`TensorFlow.js ${T.version.tfjs} · backend ${be} · 메모리 절약 모드`, "ok");
+      updateRamPill();
+    });
   });
 
   $("footBuild").textContent = "build " + BUILD;
