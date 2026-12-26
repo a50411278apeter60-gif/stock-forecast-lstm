@@ -364,7 +364,7 @@ select.sel{width:100%;background:#0e1522;color:#e8eefc;border:1px solid #24314a;
    · Data: Yahoo Finance chart API via CORS proxy
    ===================================================================== */
 "use strict";
-const BUILD = "2026-12-25.15";
+const BUILD = "2026-12-26.16";
 const $ = (id) => document.getElementById(id);
 // ── 자동 업데이트: version.txt(캐시 없이 요청)와 내장 BUILD가 다르면 새 버전으로 다시 연다.
 //    GitHub Pages는 HTML을 10분 캐시하는데, 휴대폰은 그보다 오래 옛 파일을 들고 있는 경우가 있어
@@ -3436,15 +3436,19 @@ function showPopup(kind, title, body, opts) {
   if (o2.ms) POPUP_TIMER = setTimeout(hidePopup, o2.ms);
 }
 function popupFundResult(f, sym, errMsg) {
-  if (f && f.count) {
-    showPopup("ok", `재무제표 ${f.count}개 항목 로드 완료`,
-      `${sym} · 기준 ${f.asOf}\n출처: ${f.via}${f.stale ? "\n(저장값 사용 · 최신값은 백그라운드 갱신 중)" : ""}`,
-      { ms: 6000 });
-  } else {
-    showPopup("err", "재무제표를 불러오지 못했습니다",
-      `${sym}\n사유: ${errMsg || (f && f.error) || "재무 항목 없음"}\n\n네트워크나 프록시 응답 문제일 수 있습니다. 다시 시도해 주세요.`,
-      { onRetry: () => loadFundamentals() });
-  }
+  // 재무제표는 팝업을 띄우지 않는다. 성공·실패 모두 로그와 안내문으로만 알린다.
+  try {
+    if (f && f.count) {
+      log(`재무제표 ${f.count}개 항목 로드 완료 · ${sym} · 기준 ${f.asOf} · 출처 ${f.via}${f.stale ? " (저장값)" : ""}`, "ok");
+      const h = $("fundHint");
+      if (h) h.textContent = `재무제표 ${f.count}개 항목 준비됨 · 기준 ${f.asOf} · 출처 ${f.via}`;
+    } else {
+      const why = errMsg || (f && f.error) || "재무 항목 없음";
+      log(`재무제표를 받지 못했습니다 (${sym} · ${why}) · 예측은 저장값/입력값으로 진행합니다`, "warn");
+      const h = $("fundHint");
+      if (h) h.textContent = `재무제표를 받지 못했습니다 (${why}). 예측은 저장값·입력값으로 진행합니다.`;
+    }
+  } catch (e) {}
 }
 
 async function loadFundamentals() {
